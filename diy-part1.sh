@@ -133,6 +133,21 @@ if [ "$ADD_AIROHA_NPU" = "true" ]; then
     mv "$PODIR/es/luci-app-airoha-npu.po" "$PODIR/es/airoha-npu.po"
   fi
   echo "   po/zh_Hans: $(ls -1 "$PODIR/zh_Hans/" 2>/dev/null | tr '\n' ' ')"
+
+  # ---- PPE 流表过滤器（vendor 覆盖）----
+  # 上游 luanmuc 的 status.js 流表是 BND/UNB 混排且不可筛选；本地 fork 在
+  # .github/airoha-npu/status.js 维护了一份带「全部/BND/UNB」下拉过滤器的版本，
+  # 默认「全部」、保持原始顺序，轮询与手动切换都按当前过滤值渲染。
+  # 每次编译克隆后覆盖，确保主线和支线编译出的固件都带这个改动。
+  NPU_STATUS_SRC="$PWD/.github/airoha-npu/status.js"
+  NPU_STATUS_DST="$PKG_DIR/luci-app-airoha-npu/htdocs/luci-static/resources/view/airoha_npu/status.js"
+  if [ -f "$NPU_STATUS_SRC" ]; then
+    mkdir -p "$(dirname "$NPU_STATUS_DST")"
+    cp -f "$NPU_STATUS_SRC" "$NPU_STATUS_DST"
+    echo "✅ PPE 流表过滤器已覆盖: status.js（全部/BND/UNB）"
+  else
+    echo "::warning::未找到 vendored 过滤器 status.js: $NPU_STATUS_SRC"
+  fi
 fi
 
 # --- passwall ---
