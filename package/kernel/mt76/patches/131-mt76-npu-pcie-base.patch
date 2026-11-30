@@ -9,6 +9,7 @@ NPU offload is unavailable.
 
 ---
 --- a/mt7915/npu.c
++++ b/mt7915/npu.c
 @@ -393,7 +393,13 @@
  	err = of_address_to_resource(bridge->dev.parent->of_node, 0, &res);
  	if (err)
@@ -37,6 +38,7 @@ NPU offload is unavailable.
  			  BIT(dev->phy.mt76->band_idx);
  	mutex_lock(&mt7915_npu_lock);
 --- a/mt7915/dma.c
++++ b/mt7915/dma.c
 @@ -455,8 +455,13 @@
  	mt7915_dma_disable(dev, true);
  

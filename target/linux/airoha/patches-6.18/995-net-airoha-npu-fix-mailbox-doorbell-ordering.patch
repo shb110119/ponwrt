@@ -23,6 +23,7 @@ around the coherent bounce buffer handoff.
 Signed-off-by: czghzh <czghzh@users.noreply.github.com>
 ---
 --- a/drivers/net/ethernet/airoha/airoha_npu.c
++++ b/drivers/net/ethernet/airoha/airoha_npu.c
 @@ -193,13 +193,14 @@ static int __airoha_npu_send_msg(struct
  	spin_lock_bh(&core->lock);
  

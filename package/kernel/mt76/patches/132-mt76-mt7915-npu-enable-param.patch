@@ -8,6 +8,7 @@ continues with the plain WED path.
 
 ---
 --- a/mt7915/npu.c
++++ b/mt7915/npu.c
 @@ -378,6 +378,11 @@
  	dev->npu = NULL;
  }

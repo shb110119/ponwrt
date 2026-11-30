@@ -17,6 +17,7 @@ newer Wi-Fi 7 (Eagle/Kite) 118K firmware:
 
 ---
 --- a/drivers/net/ethernet/airoha/airoha_npu.c
++++ b/drivers/net/ethernet/airoha/airoha_npu.c
 @@ -18,6 +18,8 @@
  
  #define NPU_EN7581_FIRMWARE_DATA		"airoha/en7581_npu_data.bin"
@@ -120,6 +121,7 @@ newer Wi-Fi 7 (Eagle/Kite) 118K firmware:
  MODULE_FIRMWARE(NPU_EN7581_7996_FIRMWARE_RV32);
  MODULE_FIRMWARE(NPU_AN7583_FIRMWARE_DATA);
 --- a/include/linux/soc/airoha/airoha_offload.h
++++ b/include/linux/soc/airoha/airoha_offload.h
 @@ -91,6 +91,11 @@ static inline void airoha_ppe_dev_check_
  #define NPU_RX0_DESC_NUM	512
  #define NPU_RX1_DESC_NUM	512

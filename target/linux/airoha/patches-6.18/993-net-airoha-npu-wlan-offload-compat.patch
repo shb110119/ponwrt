@@ -1,4 +1,5 @@
 --- a/include/linux/soc/airoha/airoha_offload.h
++++ b/include/linux/soc/airoha/airoha_offload.h
 @@ -14,6 +14,8 @@
  	PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED = 0x0f,
  };

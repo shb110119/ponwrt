@@ -1,4 +1,5 @@
 --- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
 @@ -729,6 +729,7 @@ struct airoha_ppe {
  	dma_addr_t foe_stats_dma;
  
@@ -8,6 +9,7 @@
  
  struct airoha_eth_soc_data {
 --- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
 @@ -39,12 +39,17 @@ static const struct rhashtable_params ai
  	.automatic_shrinking = true,
  };
@@ -384,6 +386,7 @@
  
  	mutex_unlock(&flow_offload_mutex);
 --- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
 @@ -197,6 +197,8 @@ static int airoha_ppe_debugfs_config_sho
  	 */
  	seq_printf(m, "npu_attached: %u\n",
@@ -394,6 +397,7 @@
  		   airoha_fe_rr(eth, REG_GDM_FWD_CFG(AIROHA_GDM2_IDX)));
  	seq_printf(m, "fe_wan_port: %08x\n",
 --- a/drivers/net/ethernet/airoha/airoha_regs.h
++++ b/drivers/net/ethernet/airoha/airoha_regs.h
 @@ -257,15 +257,21 @@
  
  #define REG_PPE_GLO_CFG(_n)			(((_n) ? PPE2_BASE : PPE1_BASE) + 0x200)

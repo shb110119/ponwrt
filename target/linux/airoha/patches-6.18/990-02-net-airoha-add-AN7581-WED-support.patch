@@ -1,4 +1,5 @@
 --- a/drivers/net/ethernet/airoha/Kconfig
++++ b/drivers/net/ethernet/airoha/Kconfig
 @@ -33,4 +33,16 @@ config NET_AIROHA_FLOW_STATS
  	help
  	  Enable Airoha flowtable statistic counters.
@@ -17,6 +18,7 @@
 +
  endif #NET_VENDOR_AIROHA
 --- a/drivers/net/ethernet/airoha/Makefile
++++ b/drivers/net/ethernet/airoha/Makefile
 @@ -6,4 +6,8 @@
  obj-$(CONFIG_NET_AIROHA) += airoha-eth.o
  airoha-eth-y := airoha_eth.o airoha_ppe.o
@@ -27,6 +29,7 @@
 +endif
  obj-$(CONFIG_NET_AIROHA_NPU) += airoha_npu.o
 --- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
 @@ -22,6 +22,7 @@
  
  #include "airoha_regs.h"
@@ -70,6 +73,7 @@
  
  	free_netdev(eth->napi_dev);
 --- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
 @@ -312,6 +312,10 @@ enum {
  #define AIROHA_FOE_MAC_WDMA_BAND	BIT(11)
  #define AIROHA_FOE_MAC_WDMA_WCID	GENMASK(10, 0)
@@ -99,6 +103,7 @@
  void airoha_ppe_deinit(struct airoha_eth *eth);
  void airoha_ppe_init_upd_mem(struct airoha_gdm_dev *dev, const u8 *addr);
 --- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
 @@ -17,6 +17,7 @@
  
  #include "airoha_regs.h"
@@ -263,6 +268,7 @@
  	ppe_num_entries = airoha_ppe_get_total_num_entries(ppe);
  	foe_size = ppe_num_entries * sizeof(struct airoha_foe_entry);
 --- /dev/null
++++ b/drivers/net/ethernet/airoha/airoha_wed.c
 @@ -0,0 +1,1690 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
@@ -1955,6 +1961,7 @@
 +	mutex_unlock(&hw_lock);
 +}
 --- /dev/null
++++ b/drivers/net/ethernet/airoha/airoha_wed.h
 @@ -0,0 +1,68 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
@@ -2025,6 +2032,7 @@
 +
 +#endif
 --- /dev/null
++++ b/drivers/net/ethernet/airoha/airoha_wed_debugfs.c
 @@ -0,0 +1,156 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
