@@ -150,6 +150,33 @@ if [ "$ADD_AIROHA_NPU" = "true" ]; then
   fi
 fi
 
+# ---- Web 刷机保留配置卡住修复（vendor 覆盖）----
+# 上游 immortalwrt/luci 的 flash.js 有两个坑，导致 WEB 保留配置升级卡住：
+#   ① fs.exec 是发射后不管，写死 5 秒就 awaitReconnect —— 设备还在打包
+#      配置没下线，页面提前重连失败；
+#   ② rpcd 的 exec 有 30 秒超时，大配置 gzip 打包超时会强杀 sysupgrade。
+# 这里先修 ①：把 flash.js 换成修改版，等 pingDevice 探测到 uhttpd 真下线
+# 才开始 awaitReconnect，并轮询 /tmp/sysupgrade.err 上抛错误（需 ACL 读权限）。
+# 改动以完整文件存于 .github/luci-flash/，每次编译覆盖 feeds/luci 源文件。
+# 注意：②(sysupgrade 后台解耦) 本次未启用，需要时再改 package/base-files/.../sysupgrade。
+FLASH_VENDOR_DIR="$PWD/.github/luci-flash"
+FLASH_JS_SRC="$FLASH_VENDOR_DIR/flash.js"
+FLASH_ACL_SRC="$FLASH_VENDOR_DIR/luci-mod-system.json"
+FLASH_JS_DST="feeds/luci/modules/luci-mod-system/htdocs/luci-static/resources/view/system/flash.js"
+FLASH_ACL_DST="feeds/luci/modules/luci-mod-system/root/usr/share/rpcd/acl.d/luci-mod-system.json"
+if [ -f "$FLASH_JS_SRC" ] && [ -f "$FLASH_ACL_SRC" ]; then
+  if [ -f "$FLASH_JS_DST" ] && [ -f "$FLASH_ACL_DST" ]; then
+    cp -f "$FLASH_JS_SRC" "$FLASH_JS_DST"
+    cp -f "$FLASH_ACL_SRC" "$FLASH_ACL_DST"
+    echo "✅ Web 刷机修复已覆盖: flash.js（等真下线再重连）+ ACL（sysupgrade.err 读权限）"
+    echo "   ② sysupgrade 后台解耦未启用（方案 A）"
+  else
+    echo "::warning::未找到 luci-mod-system 目标文件，Web 刷机修复跳过: $FLASH_JS_DST"
+  fi
+else
+  echo "::warning::未找到 vendored Web 刷机修复文件: $FLASH_VENDOR_DIR"
+fi
+
 # --- passwall ---
 if [ "$ADD_PASSWALL" = "true" ]; then
   clone https://github.com/xiaorouji/openwrt-passwall-packages "$PKG_DIR/openwrt-passwall-packages" main
