@@ -446,5 +446,35 @@ else
   echo "::warning::未找到 PON VLAN 补丁（$PON_VLAN_PATCH）或 pon_userspace 源码（$PON_CTC_RS），跳过"
 fi
 
+# ---------------------------------------------------------
+# ttyd 1.7.7 + libwebsockets 5.1 兼容补丁（tsl0922/ttyd#1589）
+#
+#   libwebsockets 5.1 中 lws_service(ctx, 0) 只跑一轮事件循环，
+#   ttyd 1.7.7 在 foreign event loop 模式下调用它之后就销毁
+#   context，表现为进程启动即退出（ Listening 打印后端口不监听）。
+#   PR #1589 把这一行改成直接跑 libuv 主循环：
+#     lws_service(context, 0) -> uv_run(server->loop, UV_RUN_DEFAULT)
+#
+#   这里把补丁放进 feeds 的 ttyd 包目录，OpenWrt 的 package.mk
+#   会在 prepare 阶段自动应用 patches/*.patch。补丁本体存在仓库
+#   .github/ttyd-patches/，避免改 feed 源码或下载 tarball。
+# ---------------------------------------------------------
+TTYD_PATCH="$PWD/.github/ttyd-patches/0001-run-uv-loop-directly-for-lws-5.1.patch"
+TTYD_PKG_DIR="feeds/packages/utils/ttyd"
+TTYD_PATCH_DST="$TTYD_PKG_DIR/patches/0001-run-uv-loop-directly-for-lws-5.1.patch"
+
+if [ -f "$TTYD_PATCH" ] && [ -f "$TTYD_PKG_DIR/Makefile" ]; then
+  mkdir -p "$TTYD_PKG_DIR/patches"
+  cp -f "$TTYD_PATCH" "$TTYD_PATCH_DST"
+  if grep -q 'uv_run(server->loop, UV_RUN_DEFAULT)' "$TTYD_PATCH_DST"; then
+    echo "✅ ttyd LWS 5.1 补丁已就位（feeds/packages/utils/ttyd/patches/）"
+  else
+    echo "::error::ttyd 补丁内容异常，检查 .github/ttyd-patches/"
+    exit 1
+  fi
+else
+  echo "::warning::未找到 ttyd 补丁（$TTYD_PATCH）或 ttyd 包目录（$TTYD_PKG_DIR），跳过"
+fi
+
 
 echo "🎉 diy-part1.sh 执行完毕"
