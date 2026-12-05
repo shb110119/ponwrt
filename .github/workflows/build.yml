@@ -776,6 +776,13 @@ jobs:
         run: |
           cd "$BUILD_ROOT"/openwrt/bin/targets/*/*
           rm -rf packages
+          # 固件文件名加编译日期（与 artifact 名同一时间戳，精确到分钟），便于下载备份后区分版本
+          STAMP="${FILE_DATE#_}"
+          for f in *.itb *.bin *.ubi *.img *.img.gz *.fit *.trx *.tar.gz; do
+            [ -e "$f" ] || continue
+            base="${f%.*}"; ext="${f##*.}"
+            mv "$f" "${base}_${STAMP}.${ext}"
+          done
           echo "FIRMWARE=$PWD" >> "$GITHUB_ENV"
           echo "status=success" >> "$GITHUB_OUTPUT"
 
