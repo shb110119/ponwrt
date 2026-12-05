@@ -814,6 +814,54 @@ jobs:
           RELEASE_TAG=$(echo "${DEVICE_NAME}-${REPO_BRANCH}-${STAMP}" | sed 's/[^a-zA-Z0-9._-]/-/g')
           echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
 
+          # =====================================================
+          # 本次变更：对比上次成功编译的 commit，生成 commit log
+          #   1) 从历史 Release 说明里提取上次编译的提交哈希（按机型+分支匹配）
+          #   2) 浅克隆按需拉深，生成 ${LAST_COMMIT}..HEAD 的区间 log
+          #   3) 写入 Release 说明 + 固件目录 CHANGELOG.txt（一起进产物）
+          #   找不到基准时退化为「最近 10 条提交」
+          # =====================================================
+          LAST_COMMIT=""
+          if command -v gh >/dev/null 2>&1; then
+            for rel in $(gh release list --repo "$GITHUB_REPOSITORY" --limit 30 --json tagName --jq '.[].tagName' 2>/dev/null); do
+              case "$rel" in
+                "${DEVICE_NAME}-${REPO_BRANCH}-"*) [ "$rel" = "$RELEASE_TAG" ] && continue ;;
+                *) continue ;;
+              esac
+              c=$(gh release view "$rel" --repo "$GITHUB_REPOSITORY" --json body --jq .body 2>/dev/null \
+                  | grep -oE '提交 \| \`[0-9a-f]+\`' | grep -oE '[0-9a-f]{7,40}' | head -1)
+              [ -n "$c" ] && { LAST_COMMIT="$c"; break; }
+            done
+          fi
+
+          cd "$BUILD_ROOT"/openwrt
+          LOG_SECTION=""
+          LOG_BASE=""
+          if [ -n "$LAST_COMMIT" ]; then
+            git fetch --depth=400 origin "$LAST_COMMIT" 2>/dev/null || true
+            if git cat-file -e "$LAST_COMMIT^{commit}" 2>/dev/null; then
+              LOG_SECTION=$(git log --oneline --no-merges "${LAST_COMMIT}..HEAD" 2>/dev/null | head -50)
+              LOG_BASE="$LAST_COMMIT"
+            fi
+          fi
+          if [ -n "$LOG_SECTION" ]; then
+            CHANGELOG_TITLE="### 本次变更（自 \`$LOG_BASE\` 起，共 $(echo "$LOG_SECTION" | wc -l) 条）"
+          else
+            LOG_SECTION=$(git log --oneline --no-merges -10 2>/dev/null)
+            CHANGELOG_TITLE="### 最近提交（未找到上次编译基准，显示最近 10 条）"
+          fi
+          cd - >/dev/null
+
+          # CHANGELOG.txt 放进固件目录，随 artifact / Release 一起分发并计入 sha256
+          {
+            echo "PonWrt 编译变更记录"
+            echo "机型: $PROFILE  分支: $REPO_BRANCH  提交: $(git -C "$BUILD_ROOT/openwrt" rev-parse --short HEAD)  时间: $(date '+%Y-%m-%d %H:%M:%S')"
+            echo ""
+            echo "$CHANGELOG_TITLE"
+            echo ""
+            echo "$LOG_SECTION"
+          } > "$FIRMWARE/CHANGELOG.txt"
+
           touch release.txt
           {
             echo "## PonWrt 自动编译固件"
@@ -829,6 +877,12 @@ jobs:
             echo "| 提交 | \`$(cd "$BUILD_ROOT"/openwrt && git rev-parse --short HEAD)\` |"
             echo "| 编译时间 | $(date '+%Y-%m-%d %H:%M:%S') (Shanghai) |"
             echo ""
+            echo "$CHANGELOG_TITLE"
+            echo ""
+            echo '```'
+            echo "$LOG_SECTION"
+            echo '```'
+            echo ""
             echo "### 固件文件校验"
             echo '```'
             (cd "$FIRMWARE" && sha256sum * 2>/dev/null | grep -vE "sha256sums|packages")
@@ -839,6 +893,7 @@ jobs:
             echo "> Artifact（Actions 页面内）与此处内容相同，保留 90 天。"
             echo "> 安装前请用 AN758x-Stock2UBI 备份原厂 flash，刷机后恢复 PON/校准数据。"
           } >> release.txt
+
           echo "status=success" >> "$GITHUB_OUTPUT"
 
       - name: Upload firmware to release
@@ -853,6 +908,7 @@ jobs:
           # 不同机型产物后缀不同，缺哪种都别让这一步失败
           fail_on_unmatched_files: false
           files: |
+            ${{ env.FIRMWARE }}/CHANGELOG.txt
             ${{ env.FIRMWARE }}/*.bin
             ${{ env.FIRMWARE }}/*.ubi
             ${{ env.FIRMWARE }}/*.img
