@@ -426,9 +426,201 @@ detect_wed() {
 	fi
 }
 
+# Static boot-lifetime hardware cache (tmpfs) so repeated polls avoid scanning
+# the 252 KB NPU firmware binary and Device Tree blobs on every refresh.
+STATIC_CACHE="/tmp/.airoha_npu_static.cache"
+
+# Shell-quote a value safely for sourcing back from STATIC_CACHE.
+sh_quote() {
+	printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+# Read first line of /proc/stat -> CPU_STAT_JSON (0 forks).
+read_cpu_stat() {
+	CPU_STAT_JSON='{"total":0,"idle":0,"softirq":0}'
+	[ -r "${ROOT}/proc/stat" ] || return
+	local tag u n s id io irq sirq st rest tot
+	IFS=' ' read -r tag u n s id io irq sirq st rest < "${ROOT}/proc/stat" 2>/dev/null || return
+	[ "$tag" = "cpu" ] || return
+	u=$(as_uint "$u"); n=$(as_uint "$n"); s=$(as_uint "$s"); id=$(as_uint "$id")
+	io=$(as_uint "$io"); irq=$(as_uint "$irq"); sirq=$(as_uint "$sirq"); st=$(as_uint "$st")
+	tot=$((u + n + s + id + io + irq + sirq + st))
+	CPU_STAT_JSON=$(printf '{"total":%d,"idle":%d,"softirq":%d}' "$tot" "$((id + io))" "$sirq")
+}
+
+# Read netdev rx/tx bytes without spawning external commands.
+read_netdev_bytes() {
+	local ifn="$1"
+	local base="${ROOT}/sys/class/net/$ifn/statistics"
+	NET_RX_B=0
+	NET_TX_B=0
+	[ -r "$base/rx_bytes" ] && read -r NET_RX_B < "$base/rx_bytes" 2>/dev/null
+	[ -r "$base/tx_bytes" ] && read -r NET_TX_B < "$base/tx_bytes" 2>/dev/null
+	NET_RX_B=$(as_uint "$NET_RX_B")
+	NET_TX_B=$(as_uint "$NET_TX_B")
+}
+
+# Detect active WAN interface (default IPv4 route) and its byte counters.
+detect_wan_info() {
+	WAN_IFACE=""
+	WAN_RX_B=0
+	WAN_TX_B=0
+	WAN_GDM=0
+	if [ -r "${ROOT}/proc/net/route" ]; then
+		WAN_IFACE=$(awk '$2 == "00000000" && $1 != "lo" { print $1; exit }' "${ROOT}/proc/net/route" 2>/dev/null)
+	fi
+	if [ -z "$WAN_IFACE" ] && [ -z "$ROOT" ] && command -v uci > /dev/null 2>&1; then
+		WAN_IFACE=$(uci -q get network.wan.device 2>/dev/null)
+	fi
+	if [ -z "$WAN_IFACE" ]; then
+		local cand
+		for cand in pppoe-wan wan pon0 eth1; do
+			if [ -d "${ROOT}/sys/class/net/$cand" ]; then
+				WAN_IFACE="$cand"
+				break
+			fi
+		done
+	fi
+	if [ -n "$WAN_IFACE" ]; then
+		read_netdev_bytes "$WAN_IFACE"
+		WAN_RX_B="$NET_RX_B"
+		WAN_TX_B="$NET_TX_B"
+		# Map WAN iface to GDM id (1..4) if possible
+		local g_id ifs ifx
+		for g_id in 1 2 3 4; do
+			eval "ifs=\$GDM_IFACES_${g_id}"
+			for ifx in $ifs; do
+				if [ "$ifx" = "$WAN_IFACE" ]; then
+					WAN_GDM="$g_id"
+					break 2
+				fi
+			done
+		done
+		if [ "$WAN_GDM" -eq 0 ] && [ -n "$SW_PORTS_RAW" ]; then
+			for ifx in $SW_PORTS_RAW; do
+				if [ "$ifx" = "$WAN_IFACE" ]; then
+					WAN_GDM=1
+					break
+				fi
+			done
+		fi
+	fi
+	WAN_JSON=$(printf '{"iface":"%s","gdm":%d,"rx_bytes":%d,"tx_bytes":%d}' \
+		"$(json_escape "$WAN_IFACE")" "$WAN_GDM" "$WAN_RX_B" "$WAN_TX_B")
+}
+
+# Collect active AP bands (2.4 / 5 / 6 GHz) and per-station stats in one pass.
+# Auto-empty on wired-only boards without Wi-Fi radios.
+collect_wifi() {
+	WIFI_BANDS_JSON="[]"
+	WIFI_STATIONS_JSON="[]"
+	WIFI_TOTAL_RX_B=0
+	WIFI_TOTAL_TX_B=0
+
+	[ -z "$ROOT" ] || return
+	command -v iw > /dev/null 2>&1 || return
+	ls -1 /sys/class/ieee80211 2>/dev/null | grep -q . || return
+
+	local ap_list
+	ap_list=$(iw dev 2>/dev/null | awk '
+	/^[[:space:]]*Interface / {
+		if (iface != "" && type == "AP")
+			printf "%d|%s|%d|%d|%d\n", freq+0, iface, ch+0, width+0, txp+0
+		iface = $2; type = ""; freq = 0; ch = 0; width = 0; txp = 0
+		next
+	}
+	/^[[:space:]]*type / { type = $2; next }
+	/^[[:space:]]*channel / {
+		ch = $2 + 0
+		if (match($0, /\([0-9]+ MHz\)/)) freq = substr($0, RSTART+1, RLENGTH-6) + 0
+		if (match($0, /width: [0-9]+ MHz/)) width = substr($0, RSTART+7, RLENGTH-11) + 0
+		next
+	}
+	/^[[:space:]]*txpower / { txp = int($2 + 0.5); next }
+	END {
+		if (iface != "" && type == "AP")
+			printf "%d|%s|%d|%d|%d\n", freq+0, iface, ch+0, width+0, txp+0
+	}' | sort -n -t'|' -k1,1)
+
+	[ -n "$ap_list" ] || return
+
+	local bands_items="" sta_items="" line freq iface ch width txp band_name seen_bands=""
+	local st_out band_summary sta_part
+	for line in $ap_list; do
+		IFS='|' read -r freq iface ch width txp <<EOF
+$line
+EOF
+		[ -n "$iface" ] || continue
+		if [ "$freq" -ge 5900 ] 2>/dev/null; then
+			band_name="6 GHz"
+		elif [ "$freq" -ge 4900 ] 2>/dev/null; then
+			band_name="5 GHz"
+		else
+			band_name="2.4 GHz"
+		fi
+		# Aggregate multiple SSIDs on the same band if present; keep primary AP radio params
+		st_out=$(iw dev "$iface" station dump 2>/dev/null | awk -v band="$band_name" -v ifn="$iface" '
+		function flush_sta() {
+			if (mac == "") return
+			n++
+			sum_tp += tp; sum_tr += tr; sum_rb += rb; sum_tb += tb
+			if (st != "") st = st ","
+			st = st sprintf("{\"mac\":\"%s\",\"band\":\"%s\",\"iface\":\"%s\",\"signal\":%d,\"tx_bitrate\":%d,\"rx_bytes\":%.0f,\"tx_bytes\":%.0f,\"tx_packets\":%.0f,\"tx_retries\":%.0f}",
+				mac, band, ifn, sig+0, br+0, rb, tb, tp, tr)
+		}
+		/^Station / {
+			flush_sta()
+			mac = tolower($2); sig = 0; br = 0; rb = 0; tb = 0; tp = 0; tr = 0
+			next
+		}
+		/rx bytes:/ { rb = $3 + 0; next }
+		/tx bytes:/ { tb = $3 + 0; next }
+		/tx packets:/ { tp = $3 + 0; next }
+		/tx retries:/ { tr = $3 + 0; next }
+		/^[[:space:]]*signal:/ { sig = $2 + 0; next }
+		/tx bitrate:/ { br = int($3 + 0.5); next }
+		END {
+			flush_sta()
+			printf "SUM|%d|%.0f|%.0f|%.0f|%.0f\n", n+0, sum_tp+0, sum_tr+0, sum_rb+0, sum_tb+0
+			if (st != "") printf "STA|%s\n", st
+		}')
+		local s_cnt=0 s_tp=0 s_tr=0 s_rb=0 s_tb=0
+		band_summary=$(printf '%s\n' "$st_out" | awk -F'|' '$1=="SUM"{print $2,$3,$4,$5,$6; exit}')
+		if [ -n "$band_summary" ]; then
+			set -- $band_summary
+			s_cnt=$(as_uint "$1"); s_tp=$(as_uint "$2"); s_tr=$(as_uint "$3")
+			s_rb=$(as_uint "$4"); s_tb=$(as_uint "$5")
+		fi
+		WIFI_TOTAL_RX_B=$((WIFI_TOTAL_RX_B + s_rb))
+		WIFI_TOTAL_TX_B=$((WIFI_TOTAL_TX_B + s_tb))
+
+		sta_part=$(printf '%s\n' "$st_out" | sed -n 's/^STA|//p')
+		if [ -n "$sta_part" ]; then
+			[ -n "$sta_items" ] && sta_items="${sta_items},"
+			sta_items="${sta_items}${sta_part}"
+		fi
+
+		case ",$seen_bands," in
+			*",${band_name},"*)
+				# Skip duplicate band card when multiple VAPs share one radio
+				continue
+				;;
+		esac
+		seen_bands="${seen_bands},${band_name}"
+		[ -n "$bands_items" ] && bands_items="${bands_items},"
+		bands_items="${bands_items}$(printf '{"band":"%s","iface":"%s","freq":%d,"channel":%d,"width":%d,"txpower":%d,"clients":%d,"tx_packets":%d,"tx_retries":%d,"rx_bytes":%d,"tx_bytes":%d}' \
+			"$band_name" "$(json_escape "$iface")" "$freq" "$ch" "$width" "$txp" "$s_cnt" "$s_tp" "$s_tr" "$s_rb" "$s_tb")"
+	done
+
+	WIFI_BANDS_JSON="[${bands_items}]"
+	WIFI_STATIONS_JSON="[${sta_items}]"
+}
+
 # Dynamically discover active GDM1..GDM4 ports, DSA switch labels, PON paths,
 # live link speeds, Wi-Fi WED presence, and port_id -> MAC map for IPv6 smac_id.
 discover_gdms() {
+	SW_PORTS_RAW=""
+	GDM_IFACES_1=""; GDM_IFACES_2=""; GDM_IFACES_3=""; GDM_IFACES_4=""
 	local eth_dt="" d
 	for d in "${ROOT}/proc/device-tree/soc/ethernet@1fb50000" "${ROOT}"/proc/device-tree/soc/ethernet@*; do
 		[ -d "$d" ] || continue
@@ -447,6 +639,7 @@ discover_gdms() {
 		[ -n "$lbl" ] && [ "$lbl" != "cpu" ] || continue
 		[ -n "$sw_ports" ] && sw_ports="${sw_ports}, "
 		sw_ports="${sw_ports}${lbl}"
+		SW_PORTS_RAW="${SW_PORTS_RAW} ${lbl}"
 	done
 
 	detect_wed
@@ -542,6 +735,8 @@ discover_gdms() {
 			ifaces="wed"
 		fi
 
+		eval "GDM_IFACES_${gdm_id}=\"\$ifaces\""
+
 		if [ -n "$mac" ]; then
 			[ -n "$smac_items" ] && smac_items="${smac_items},"
 			smac_items="${smac_items}\"${gdm_id}\":{\"mac\":\"$(json_escape "$mac")\",\"name\":\"$(json_escape "${first_if:-GDM${gdm_id}}")\"}"
@@ -555,83 +750,81 @@ discover_gdms() {
 	SMAC_MAP_JSON="{${smac_items}}"
 }
 
-get_status() {
-	local soc=$(airoha_soc)
-	local board_model=""
-	if [ -f "${ROOT}/proc/device-tree/model" ]; then
-		board_model=$(tr -d '\0\r\n' < "${ROOT}/proc/device-tree/model" 2>/dev/null)
-	elif [ -f "${ROOT}/tmp/sysinfo/model" ]; then
-		board_model=$(tr -d '\r\n' < "${ROOT}/tmp/sysinfo/model" 2>/dev/null)
+# Load or build immutable hardware info cache (only on live rootfs, ROOT="").
+load_static_cache() {
+	if [ -z "$ROOT" ] && [ -r "$STATIC_CACHE" ]; then
+		. "$STATIC_CACHE" 2>/dev/null
+		if [ -n "$C_SOC" ] && [ "$C_NPU_LOADED" = "true" ]; then
+			return 0
+		fi
 	fi
 
-	# === NPU Status ===
-	local npu_fw="" npu_dt_dir="" npu_mt7916_rx="false" d
+	C_SOC=$(airoha_soc)
+	C_BOARD_MODEL=""
+	if [ -f "${ROOT}/proc/device-tree/model" ]; then
+		C_BOARD_MODEL=$(tr -d '\0\r\n' < "${ROOT}/proc/device-tree/model" 2>/dev/null)
+	elif [ -f "${ROOT}/tmp/sysinfo/model" ]; then
+		C_BOARD_MODEL=$(tr -d '\r\n' < "${ROOT}/tmp/sysinfo/model" 2>/dev/null)
+	fi
+
+	local npu_fw="" npu_dt_dir="" d
+	C_NPU_MT7916_RX="false"
 	for d in "${ROOT}"/proc/device-tree/soc/npu@*; do
 		[ -d "$d" ] && { npu_dt_dir="$d"; break; }
 	done
 	if [ -n "$npu_dt_dir" ] && [ -f "$npu_dt_dir/firmware-name" ]; then
-		local fw_rel=$(tr '\0' '\n' < "$npu_dt_dir/firmware-name" 2>/dev/null | grep -m1 "rv32")
+		local fw_rel
+		fw_rel=$(tr '\0' '\n' < "$npu_dt_dir/firmware-name" 2>/dev/null | grep -m1 "rv32")
 		[ -n "$fw_rel" ] && npu_fw="${ROOT}/lib/firmware/$fw_rel"
 	fi
-	[ -n "$npu_dt_dir" ] && [ -e "$npu_dt_dir/airoha,npu-mt7916-rx" ] && npu_mt7916_rx="true"
+	[ -n "$npu_dt_dir" ] && [ -e "$npu_dt_dir/airoha,npu-mt7916-rx" ] && C_NPU_MT7916_RX="true"
 	if [ ! -s "$npu_fw" ]; then
-		case "$soc" in
+		case "$C_SOC" in
 			an7583) npu_fw="${ROOT}/lib/firmware/airoha/an7583_npu_rv32.bin" ;;
 			*) npu_fw="${ROOT}/lib/firmware/airoha/en7581_npu_rv32.bin" ;;
 		esac
 	fi
 
-	# No strings applet in a default busybox and no binutils on the image:
-	# split the binary on non-printables with tr instead of shelling out.
-	# Fall back to filename + size + short SHA-256 for MT7916 98K firmware
-	# binaries that carry no TLB version string.
-	local npu_ver="Unknown"
+	C_NPU_VER="Unknown"
 	if [ -f "$npu_fw" ]; then
-		npu_ver=$(tr -c '[:print:]' '\n' < "$npu_fw" 2>/dev/null | grep -oE '([0-9]+\.[0-9]+\.[0-9]+-)?TLB[0-9.]+[-_a-zA-Z0-9]*' | head -1 | sed 's/[-_]*$//')
-		if [ -z "$npu_ver" ]; then
+		C_NPU_VER=$(tr -c '[:print:]' '\n' < "$npu_fw" 2>/dev/null | grep -oE '([0-9]+\.[0-9]+\.[0-9]+-)?TLB[0-9.]+[-_a-zA-Z0-9]*' | head -1 | sed 's/[-_]*$//')
+		if [ -z "$C_NPU_VER" ]; then
 			local fw_base fw_sz fw_sha8
 			fw_base=$(basename "$npu_fw")
 			fw_sz=$(wc -c < "$npu_fw" 2>/dev/null | tr -d ' ')
 			fw_sha8=$(sha256sum "$npu_fw" 2>/dev/null | cut -c1-8)
 			if [ -n "$fw_sz" ] && [ "$fw_sz" -gt 0 ] 2>/dev/null; then
-				npu_ver="${fw_base} ($((fw_sz / 1024))K, ${fw_sha8:-?})"
+				C_NPU_VER="${fw_base} ($((fw_sz / 1024))K, ${fw_sha8:-?})"
 			else
-				npu_ver="$fw_base"
+				C_NPU_VER="$fw_base"
 			fi
 		fi
 	fi
 
-	local npu_loaded="false"
-	local npu_device=""
+	C_NPU_LOADED="false"
+	C_NPU_DEVICE=""
 	local npu_driver_path="${ROOT}/sys/bus/platform/drivers/airoha-npu"
-
 	if [ -d "$npu_driver_path" ]; then
-		npu_device=$(ls -1 "$npu_driver_path" 2>/dev/null | grep '\.npu$' | head -1)
-		if [ -n "$npu_device" ]; then
-			npu_loaded="true"
-		fi
+		C_NPU_DEVICE=$(ls -1 "$npu_driver_path" 2>/dev/null | grep '\.npu$' | head -1)
+		[ -n "$C_NPU_DEVICE" ] && C_NPU_LOADED="true"
 	fi
 
-	local npu_clock=0
+	C_NPU_CLOCK=0
 	if [ -f "${ROOT}/sys/kernel/debug/clk/npu/clk_rate" ]; then
-		npu_clock=$(cat "${ROOT}/sys/kernel/debug/clk/npu/clk_rate" 2>/dev/null || echo 0)
+		C_NPU_CLOCK=$(as_uint "$(cat "${ROOT}/sys/kernel/debug/clk/npu/clk_rate" 2>/dev/null)")
 	fi
 
-	local npu_cores offload_bound offload_total
-	npu_cores=$(grep -c "airoha-npu-wdt" "${ROOT}/proc/interrupts" 2>/dev/null || true)
-	offload_bound=$(grep -c '^[0-9a-fA-F]' "${ROOT}/sys/kernel/debug/ppe/bind" 2>/dev/null || true)
-	offload_total=$(grep -c '^[0-9a-fA-F]' "${ROOT}/sys/kernel/debug/ppe/entries" 2>/dev/null || true)
-	npu_cores=$(as_uint "${npu_cores:-0}")
-	offload_bound=$(as_uint "${offload_bound:-0}")
-	offload_total=$(as_uint "${offload_total:-0}")
+	C_NPU_CORES=$(grep -c "airoha-npu-wdt" "${ROOT}/proc/interrupts" 2>/dev/null || true)
+	C_NPU_CORES=$(as_uint "${C_NPU_CORES:-0}")
 
-	parse_dt_reserved_memory "$soc"
-	local regions="$DT_NPU_REGIONS"
-	if [ -z "$regions" ]; then
-		regions="[]"
-		local mem_info=$(dmesg 2>/dev/null | grep "reserved mem.*npu" | head -4)
+	parse_dt_reserved_memory "$C_SOC"
+	C_REGIONS="$DT_NPU_REGIONS"
+	if [ -z "$C_REGIONS" ]; then
+		C_REGIONS="[]"
+		local mem_info
+		mem_info=$(dmesg 2>/dev/null | grep "reserved mem.*npu" | head -4)
 		if [ -n "$mem_info" ]; then
-			regions=$(echo "$mem_info" | awk '
+			C_REGIONS=$(echo "$mem_info" | awk '
 			BEGIN { printf "[" }
 			{
 				if (NR > 1) printf ","
@@ -648,9 +841,71 @@ get_status() {
 			END { printf "]" }
 			')
 		elif [ -r "${ROOT}/proc/iomem" ]; then
-			regions="[$(grep -i 'npu' "${ROOT}/proc/iomem" 2>/dev/null | head -4 | read_iomem_regions)]"
+			C_REGIONS="[$(grep -i 'npu' "${ROOT}/proc/iomem" 2>/dev/null | head -4 | read_iomem_regions)]"
 		fi
 	fi
+	C_QDMA_REGIONS="$DT_QDMA_REGIONS"
+	C_QDMA_POOL_PROFILE="$DT_QDMA_POOL_PROFILE"
+
+	C_CPU_COUNT=0
+	if [ -r "${ROOT}/proc/cpuinfo" ]; then
+		C_CPU_COUNT=$(grep -c '^processor' "${ROOT}/proc/cpuinfo" 2>/dev/null || true)
+		C_CPU_COUNT=$(as_uint "${C_CPU_COUNT:-0}")
+	fi
+
+	discover_gdms
+	C_WED_ACTIVE="$WED_ACTIVE"
+	C_GDM_META_JSON="$GDM_META_JSON"
+	C_SMAC_MAP_JSON="$SMAC_MAP_JSON"
+	C_SW_PORTS_RAW="$SW_PORTS_RAW"
+	C_GDM_IFACES_1="$GDM_IFACES_1"
+	C_GDM_IFACES_2="$GDM_IFACES_2"
+	C_GDM_IFACES_3="$GDM_IFACES_3"
+	C_GDM_IFACES_4="$GDM_IFACES_4"
+
+	if [ -z "$ROOT" ]; then
+		{
+			printf 'C_SOC=%s\n' "$(sh_quote "$C_SOC")"
+			printf 'C_BOARD_MODEL=%s\n' "$(sh_quote "$C_BOARD_MODEL")"
+			printf 'C_NPU_VER=%s\n' "$(sh_quote "$C_NPU_VER")"
+			printf 'C_NPU_MT7916_RX=%s\n' "$(sh_quote "$C_NPU_MT7916_RX")"
+			printf 'C_NPU_LOADED=%s\n' "$(sh_quote "$C_NPU_LOADED")"
+			printf 'C_NPU_DEVICE=%s\n' "$(sh_quote "$C_NPU_DEVICE")"
+			printf 'C_NPU_CLOCK=%s\n' "$(sh_quote "$C_NPU_CLOCK")"
+			printf 'C_NPU_CORES=%s\n' "$(sh_quote "$C_NPU_CORES")"
+			printf 'C_REGIONS=%s\n' "$(sh_quote "$C_REGIONS")"
+			printf 'C_QDMA_REGIONS=%s\n' "$(sh_quote "$C_QDMA_REGIONS")"
+			printf 'C_QDMA_POOL_PROFILE=%s\n' "$(sh_quote "$C_QDMA_POOL_PROFILE")"
+			printf 'C_CPU_COUNT=%s\n' "$(sh_quote "$C_CPU_COUNT")"
+			printf 'C_WED_ACTIVE=%s\n' "$(sh_quote "$C_WED_ACTIVE")"
+			printf 'C_GDM_META_JSON=%s\n' "$(sh_quote "$C_GDM_META_JSON")"
+			printf 'C_SMAC_MAP_JSON=%s\n' "$(sh_quote "$C_SMAC_MAP_JSON")"
+			printf 'C_SW_PORTS_RAW=%s\n' "$(sh_quote "$C_SW_PORTS_RAW")"
+			printf 'C_GDM_IFACES_1=%s\n' "$(sh_quote "$C_GDM_IFACES_1")"
+			printf 'C_GDM_IFACES_2=%s\n' "$(sh_quote "$C_GDM_IFACES_2")"
+			printf 'C_GDM_IFACES_3=%s\n' "$(sh_quote "$C_GDM_IFACES_3")"
+			printf 'C_GDM_IFACES_4=%s\n' "$(sh_quote "$C_GDM_IFACES_4")"
+		} > "${STATIC_CACHE}.tmp" 2>/dev/null && mv -f "${STATIC_CACHE}.tmp" "$STATIC_CACHE" 2>/dev/null || true
+	fi
+}
+
+get_status() {
+	load_static_cache
+	local soc="$C_SOC"
+	local board_model="$C_BOARD_MODEL"
+	local npu_ver="$C_NPU_VER"
+	local npu_mt7916_rx="$C_NPU_MT7916_RX"
+	local npu_loaded="$C_NPU_LOADED"
+	local npu_device="$C_NPU_DEVICE"
+	local npu_clock="$C_NPU_CLOCK"
+	local npu_cores="$C_NPU_CORES"
+	local regions="$C_REGIONS"
+
+	local offload_bound offload_total
+	offload_bound=$(grep -c '^[0-9a-fA-F]' "${ROOT}/sys/kernel/debug/ppe/bind" 2>/dev/null || true)
+	offload_total=$(grep -c '^[0-9a-fA-F]' "${ROOT}/sys/kernel/debug/ppe/entries" 2>/dev/null || true)
+	offload_bound=$(as_uint "${offload_bound:-0}")
+	offload_total=$(as_uint "${offload_total:-0}")
 
 	# Optional intra-BSS Wi-Fi PPE offload telemetry
 	local intra_json="null"
@@ -731,19 +986,12 @@ get_status() {
 
 	# Read the actual PLL frequency from hardware (detects overclock).
 	local pll_freq=$(read_armpll_mhz "$soc")
-
-	local cpu_count=0
-	if [ -r "${ROOT}/proc/cpuinfo" ]; then
-		cpu_count=$(grep -c '^processor' "${ROOT}/proc/cpuinfo" 2>/dev/null || true)
-		cpu_count=$(as_uint "${cpu_count:-0}")
-	fi
-
-	discover_gdms
+	local cpu_count="$C_CPU_COUNT"
 
 	printf '{"board_model":"%s","wed_active":%s,"npu_mt7916_rx":%s,"npu_version":"%s","npu_loaded":%s,"npu_device":"%s","npu_clock":%d,"npu_cores":%d,"offload_bound":%d,"offload_total":%d,"memory_regions":%s,"qdma_regions":%s,"qdma_pool_profile":"%s","intra_bss":%s,"smac_map":%s,"cpu_cur_freq":%d,"cpu_hw_freq":%d,"cpu_governor":"%s","cpu_avail_governors":"%s","cpu_min_freq":%d,"cpu_max_freq":%d,"cpu_avail_freqs":"%s","cpu_count":%d,"pll_freq_mhz":%d,"soc":"%s","oc_min_mhz":%d,"oc_max_mhz":%d,"cpu_temp":%d}' \
-		"$(json_escape "$board_model")" "$WED_ACTIVE" "$npu_mt7916_rx" \
+		"$(json_escape "$board_model")" "$C_WED_ACTIVE" "$npu_mt7916_rx" \
 		"$(json_escape "${npu_ver:-Unknown}")" "$npu_loaded" "$(json_escape "${npu_device:-}")" "$(as_uint "${npu_clock:-0}")" "$npu_cores" "$offload_bound" "$offload_total" "$regions" \
-		"$DT_QDMA_REGIONS" "$(json_escape "$DT_QDMA_POOL_PROFILE")" "$intra_json" "$SMAC_MAP_JSON" \
+		"$C_QDMA_REGIONS" "$(json_escape "$C_QDMA_POOL_PROFILE")" "$intra_json" "$C_SMAC_MAP_JSON" \
 		"$(as_uint "${cpu_cur_freq:-0}")" "$(as_uint "${cpu_hw_freq:-0}")" "$(json_escape "${cpu_governor:-unknown}")" "$(json_escape "${cpu_avail_governors:-}")" "$(as_uint "${cpu_min_freq:-0}")" "$(as_uint "${cpu_max_freq:-0}")" "$(json_escape "${cpu_avail_freqs:-}")" "$cpu_count" "$(as_uint "${pll_freq:-0}")" "${soc:-unknown}" \
 		"$AIROHA_OC_MIN_MHZ" "$AIROHA_OC_MAX_MHZ" "$(as_uint "${cpu_temp:-0}")"
 }
@@ -752,7 +1000,7 @@ get_ppe_entries() {
 	local entries_file="${ROOT}/sys/kernel/debug/ppe/entries"
 
 	if [ ! -f "$entries_file" ]; then
-		echo '{"entries":[],"total_count":0,"bound_count":0,"v6_neigh":{}}'
+		echo '{"entries":[],"total_count":0,"bound_count":0,"v6_neigh":{},"clients_meta":{}}'
 		return
 	fi
 
@@ -779,9 +1027,111 @@ get_ppe_entries() {
 		[ -z "$v6_neigh" ] && v6_neigh="{}"
 	fi
 
+	# Collect local LAN client metadata (hostname, IPv4, bridge port, link speed,
+	# online flag) from /tmp/dhcp.leases + ip -4 neigh + bridge fdb, strictly
+	# excluding the WAN interface so upstream gateways never appear as LAN clients.
+	local clients_meta="{}"
+	if [ -z "$ROOT" ]; then
+		local wan_if=""
+		[ -r /proc/net/route ] && wan_if=$(awk '$2 == "00000000" && $1 != "lo" { print $1; exit }' /proc/net/route 2>/dev/null)
+		[ -z "$wan_if" ] && command -v uci > /dev/null 2>&1 && wan_if=$(uci -q get network.wan.device 2>/dev/null)
+
+		local leases_tmp="" neigh4_tmp="" fdb_tmp="" speeds_tmp="" p_if p_sp
+		[ -r /tmp/dhcp.leases ] && leases_tmp=$(cat /tmp/dhcp.leases 2>/dev/null)
+		command -v ip > /dev/null 2>&1 && neigh4_tmp=$(ip -4 neigh show 2>/dev/null)
+		command -v bridge > /dev/null 2>&1 && fdb_tmp=$(bridge fdb show br-lan 2>/dev/null)
+		for p_if in /sys/class/net/*/speed; do
+			[ -r "$p_if" ] || continue
+			read -r p_sp < "$p_if" 2>/dev/null || continue
+			case "$p_sp" in
+				''|*[!0-9]*) continue ;;
+			esac
+			if [ "$p_sp" -gt 0 ] 2>/dev/null; then
+				p_if=${p_if#/sys/class/net/}
+				p_if=${p_if%/speed}
+				speeds_tmp="${speeds_tmp}${p_if} ${p_sp}
+"
+			fi
+		done
+		clients_meta=$(awk -v wan_if="$wan_if" -v leases="$leases_tmp" -v neigh4="$neigh4_tmp" -v fdb="$fdb_tmp" -v speeds="$speeds_tmp" '
+		function esc(s) {
+			gsub(/\\/, "\\\\", s)
+			gsub(/"/, "\\\"", s)
+			return s
+		}
+		BEGIN {
+			n = split(speeds, sl, "\n")
+			for (i = 1; i <= n; i++) {
+				if (split(sl[i], a, " ") == 2) spd[a[1]] = a[2] + 0
+			}
+			n = split(leases, ll, "\n")
+			for (i = 1; i <= n; i++) {
+				if (split(ll[i], a, " ") >= 4) {
+					mac = tolower(a[2])
+					if (mac ~ /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/) {
+						seen[mac] = 1
+						ip4[mac] = a[3]
+						if (a[4] != "" && a[4] != "*") host[mac] = a[4]
+					}
+				}
+			}
+			n = split(neigh4, nl, "\n")
+			for (i = 1; i <= n; i++) {
+				nf = split(nl[i], a, " ")
+				ip = a[1]; mac = ""; dev = ""; st = a[nf]
+				if (st == "FAILED" || st == "INCOMPLETE") continue
+				for (j = 2; j < nf; j++) {
+					if (a[j] == "lladdr") mac = tolower(a[j+1])
+					else if (a[j] == "dev") dev = a[j+1]
+				}
+				if (wan_if != "" && dev == wan_if) {
+					if (mac != "") wan_mac[mac] = 1
+					continue
+				}
+				if (ip ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && mac ~ /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/) {
+					seen[mac] = 1
+					if (!(mac in ip4)) ip4[mac] = ip
+					if (st == "REACHABLE" || st == "DELAY" || st == "PROBE") online[mac] = 1
+					if (dev != "" && dev != "br-lan" && !(mac in port)) port[mac] = dev
+				}
+			}
+			n = split(fdb, fl, "\n")
+			for (i = 1; i <= n; i++) {
+				if (fl[i] ~ /permanent/) continue
+				nf = split(fl[i], a, " ")
+				mac = tolower(a[1]); dev = ""
+				if (mac !~ /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/) continue
+				for (j = 2; j < nf; j++) {
+					if (a[j] == "dev") { dev = a[j+1]; break }
+				}
+				if (wan_if != "" && dev == wan_if) continue
+				if (dev != "" && dev != "br-lan") {
+					seen[mac] = 1
+					port[mac] = dev
+					online[mac] = 1
+				}
+			}
+			printf "{"
+			first = 1
+			for (mac in seen) {
+				if (mac in wan_mac) continue
+				if (!(mac in ip4) && !(mac in port)) continue
+				if (!first) printf ","
+				first = 0
+				p = (mac in port) ? port[mac] : ""
+				sp = (p in spd) ? spd[p] : 0
+				on = (mac in online) ? "true" : "false"
+				printf "\"%s\":{\"name\":\"%s\",\"ip\":\"%s\",\"port\":\"%s\",\"speed\":%d,\"online\":%s}",
+					mac, esc(host[mac]), esc(ip4[mac]), esc(p), sp, on
+			}
+			printf "}"
+		}')
+		[ -z "$clients_meta" ] && clients_meta="{}"
+	fi
+
 	# Prioritize BND flows ahead of UNB entries and extract IPv6 smac_id,
 	# PPPoE SID, and hardware packet/byte stats.
-	awk -v neigh="$v6_neigh" '
+	awk -v neigh="$v6_neigh" -v cmeta="$clients_meta" '
 	/^[0-9a-fA-F]+ / {
 		total++
 		index_val = $1
@@ -827,7 +1177,7 @@ get_ppe_entries() {
 		}
 	}
 	END {
-		printf "{\"total_count\":%d,\"bound_count\":%d,\"v6_neigh\":%s,\"entries\":[", total+0, bound+0, neigh
+		printf "{\"total_count\":%d,\"bound_count\":%d,\"v6_neigh\":%s,\"clients_meta\":%s,\"entries\":[", total+0, bound+0, neigh, cmeta
 		emitted = 0
 		for (i = 1; i <= bnd_n && emitted < 300; i++) {
 			if (emitted > 0) printf ","
@@ -1096,7 +1446,7 @@ devmem_dec() {
 }
 
 read_gdm_counters() {
-	local base="$1"
+	local base="$1" rx_b="${2:-0}" tx_b="${3:-0}"
 	local tx txd rx rxd
 	tx=$(devmem_dec $(printf "0x%x" $((base + 0x104))))
 	txd=$(devmem_dec $(printf "0x%x" $((base + 0x118))))
@@ -1106,11 +1456,24 @@ read_gdm_counters() {
 	      + $(devmem_dec $(printf "0x%x" $((base + 0x154)))) \
 	      + $(devmem_dec $(printf "0x%x" $((base + 0x158)))) \
 	      + $(devmem_dec $(printf "0x%x" $((base + 0x168)))) ))
-	printf '{"tx":%d,"tx_drop":%d,"rx":%d,"rx_drop":%d}' "$tx" "$txd" "$rx" "$rxd"
+	printf '{"tx":%d,"tx_drop":%d,"rx":%d,"rx_drop":%d,"tx_bytes":%d,"rx_bytes":%d}' "$tx" "$txd" "$rx" "$rxd" "$tx_b" "$rx_b"
+}
+
+sum_ifaces_bytes() {
+	SUM_RX_B=0
+	SUM_TX_B=0
+	local ifn
+	for ifn in $1; do
+		[ -d "${ROOT}/sys/class/net/$ifn/statistics" ] || continue
+		read_netdev_bytes "$ifn"
+		SUM_RX_B=$((SUM_RX_B + NET_RX_B))
+		SUM_TX_B=$((SUM_TX_B + NET_TX_B))
+	done
 }
 
 get_frame_engine() {
-	local soc=$(airoha_soc)
+	load_static_cache
+	local soc="$C_SOC"
 	case "$soc" in
 		en7581|an7583) ;;
 		*)
@@ -1124,7 +1487,15 @@ get_frame_engine() {
 		return
 	fi
 
-	discover_gdms
+	SW_PORTS_RAW="$C_SW_PORTS_RAW"
+	GDM_IFACES_1="$C_GDM_IFACES_1"
+	GDM_IFACES_2="$C_GDM_IFACES_2"
+	GDM_IFACES_3="$C_GDM_IFACES_3"
+	GDM_IFACES_4="$C_GDM_IFACES_4"
+
+	read_cpu_stat
+	detect_wan_info
+	collect_wifi
 
 	# PSE port queue depths (0x1fb50150 + port*4: IQ=hi16, OQ=lo16) and
 	# drop counters (0x1fb50120 + port*4). Skip P7 (0x1fb5013c) for drop
@@ -1154,11 +1525,23 @@ get_frame_engine() {
 	local pse_used=$(( (psb >> 16) & 0xFFFF ))
 	local pse_free=$(( psb & 0x7FFF ))
 
+	# Per-GDM lossless 64-bit byte totals via sysfs / Wi-Fi stations
+	local g1_ifs="$SW_PORTS_RAW"
+	[ -z "$g1_ifs" ] && g1_ifs="$GDM_IFACES_1"
+	sum_ifaces_bytes "$g1_ifs"; local g1_rb="$SUM_RX_B" g1_tb="$SUM_TX_B"
+	sum_ifaces_bytes "$GDM_IFACES_2"; local g2_rb="$SUM_RX_B" g2_tb="$SUM_TX_B"
+	local g3_rb="$WIFI_TOTAL_RX_B" g3_tb="$WIFI_TOTAL_TX_B"
+	if [ "$GDM_IFACES_3" != "wed" ] && [ -n "$GDM_IFACES_3" ]; then
+		sum_ifaces_bytes "$GDM_IFACES_3"
+		g3_rb="$SUM_RX_B"; g3_tb="$SUM_TX_B"
+	fi
+	sum_ifaces_bytes "$GDM_IFACES_4"; local g4_rb="$SUM_RX_B" g4_tb="$SUM_TX_B"
+
 	# GDM1 (0x1fb50500), GDM2 (0x1fb51500), GDM3 (0x1fb51100), GDM4 (0x1fb52500)
-	local gdm1_j=$(read_gdm_counters 0x1fb50500)
-	local gdm2_j=$(read_gdm_counters 0x1fb51500)
-	local gdm3_j=$(read_gdm_counters 0x1fb51100)
-	local gdm4_j=$(read_gdm_counters 0x1fb52500)
+	local gdm1_j=$(read_gdm_counters 0x1fb50500 "$g1_rb" "$g1_tb")
+	local gdm2_j=$(read_gdm_counters 0x1fb51500 "$g2_rb" "$g2_tb")
+	local gdm3_j=$(read_gdm_counters 0x1fb51100 "$g3_rb" "$g3_tb")
+	local gdm4_j=$(read_gdm_counters 0x1fb52500 "$g4_rb" "$g4_tb")
 
 	# CDM counters (TX_OK, RXCPU_OK, RXHWF_OK, RXCPU_DROP, RXHWF_DROP)
 	local cdm1_tx=$(devmem_dec 0x1fb50580)
@@ -1190,11 +1573,26 @@ get_frame_engine() {
 		qdma0_json=$(printf '{"total":%d,"free":%d,"min_free":%d,"wred":%s}' "$q0_total" "$q0_free" "$q0_min_free" "$q0_wred")
 	fi
 
-	printf '{"soc":"%s","wed_active":%s,"pse_ports":[%s],"pse_used":%d,"pse_free":%d,' "$soc" "$WED_ACTIVE" "$pse_ports" "$pse_used" "$pse_free"
-	printf '"gdm_meta":%s,"gdm1":%s,"gdm2":%s,"gdm3":%s,"gdm4":%s,' "$GDM_META_JSON" "$gdm1_j" "$gdm2_j" "$gdm3_j" "$gdm4_j"
+	# Per-LAN-port 64-bit hardware byte counters (for wired client live speed)
+	local lan_ports_json="" lp
+	for lp in /sys/class/net/br-lan/brif/*; do
+		[ -e "$lp" ] || continue
+		lp=$(basename "$lp")
+		case "$lp" in
+			phy*|wlan*) continue ;;
+		esac
+		[ "$lp" = "$WAN_IFACE" ] && continue
+		read_netdev_bytes "$lp"
+		[ -n "$lan_ports_json" ] && lan_ports_json="${lan_ports_json},"
+		lan_ports_json="${lan_ports_json}\"$(json_escape "$lp")\":{\"rx_bytes\":${NET_RX_B},\"tx_bytes\":${NET_TX_B}}"
+	done
+
+	printf '{"soc":"%s","wed_active":%s,"pse_ports":[%s],"pse_used":%d,"pse_free":%d,' "$soc" "$C_WED_ACTIVE" "$pse_ports" "$pse_used" "$pse_free"
+	printf '"gdm_meta":%s,"gdm1":%s,"gdm2":%s,"gdm3":%s,"gdm4":%s,' "$C_GDM_META_JSON" "$gdm1_j" "$gdm2_j" "$gdm3_j" "$gdm4_j"
 	printf '"cdm1":{"tx":%d,"rx_cpu":%d,"rx_hwf":%d,"rx_cpu_drop":%d,"rx_hwf_drop":%d},' "$cdm1_tx" "$cdm1_rxcpu" "$cdm1_rxhwf" "$cdm1_rxcpud" "$cdm1_rxhwfd"
 	printf '"cdm2":{"tx":%d,"rx_cpu":%d,"rx_hwf":%d,"rx_cpu_drop":%d,"rx_hwf_drop":%d},' "$cdm2_tx" "$cdm2_rxcpu" "$cdm2_rxhwf" "$cdm2_rxcpud" "$cdm2_rxhwfd"
-	printf '"qdma0":%s}' "$qdma0_json"
+	printf '"qdma0":%s,"cpu_stat":%s,"wan":%s,"lan_ports":{%s},"wifi_bands":%s,"wifi_stations":%s}' \
+		"$qdma0_json" "$CPU_STAT_JSON" "$WAN_JSON" "$lan_ports_json" "$WIFI_BANDS_JSON" "$WIFI_STATIONS_JSON"
 }
 
 case "$1" in

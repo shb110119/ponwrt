@@ -491,3 +491,183 @@ msgstr "WRED activo"
 
 msgid "WRED Off"
 msgstr "WRED inactivo"
+
+#, javascript-format
+msgid "%d clients"
+msgstr "%d clientes"
+
+#, javascript-format
+msgid "%d cores"
+msgstr "%d núcleos"
+
+#, javascript-format
+msgid "%d online clients"
+msgstr "%d clientes en línea"
+
+msgid "Access"
+msgstr "Acceso"
+
+msgid "All"
+msgstr "Todos"
+
+msgid "All Healthy"
+msgstr "Todo normal"
+
+msgid "Buffer %"
+msgstr "Búfer (%)"
+
+msgid "CPU Path"
+msgstr "Ruta CPU"
+
+msgid "CPU Slow Lane"
+msgstr "Ruta lenta CPU"
+
+msgid "CPU SoftIRQ"
+msgstr "SoftIRQ CPU"
+
+msgid "Click any client to highlight its forwarding lane across PPE, Wi-Fi WED/NPU, or CPU."
+msgstr "Haga clic en un cliente para resaltar su ruta de reenvío por PPE, Wi-Fi WED/NPU o CPU."
+
+msgid "Client / IP · MAC"
+msgstr "Cliente / IP · MAC"
+
+msgid "Client Flow View"
+msgstr "Flujo de clientes"
+
+msgid "Client Live Traffic"
+msgstr "Tráfico en vivo de clientes"
+
+msgid "Client Traffic Path"
+msgstr "Ruta de tráfico de clientes"
+
+msgid "Congestion / Drops"
+msgstr "Congestión / Descartes"
+
+#, javascript-format
+msgid "Drops: %s"
+msgstr "Descartes: %s"
+
+msgid "Fair"
+msgstr "Regular"
+
+msgid "First packet / fallback"
+msgstr "Primer paquete / respaldo"
+
+msgid "Flows / Bytes"
+msgstr "Flujos / Bytes"
+
+msgid "Free"
+msgstr "Libre"
+
+msgid "Good"
+msgstr "Bueno"
+
+msgid "HW"
+msgstr "HW"
+
+msgid "HW Forward"
+msgstr "Reenvío HW"
+
+msgid "Hardware Offload"
+msgstr "Descarga HW"
+
+msgid "Hardware counters read directly from AN7581 Frame Engine registers and sysfs 64-bit MIBs."
+msgstr "Contadores leídos directamente de los registros del motor de tramas AN7581 y MIBs de 64 bits."
+
+msgid "Idle"
+msgstr "Inactivo"
+
+msgid "Intra-BSS"
+msgstr "Intra-BSS"
+
+msgid "Intra-BSS Offload"
+msgstr "Descarga Intra-BSS"
+
+#, javascript-format
+msgid "Intra-BSS: %d"
+msgstr "Intra-BSS: %d"
+
+msgid "LAN"
+msgstr "LAN"
+
+msgid "LAN / Intra-BSS"
+msgstr "LAN / Intra-BSS"
+
+msgid "Live"
+msgstr "En vivo"
+
+msgid "Live Down / Up"
+msgstr "Bajada / Subida"
+
+msgid "Live Forwarding Path"
+msgstr "Ruta de reenvío en vivo"
+
+msgid "Live Rate"
+msgstr "Tasa en vivo"
+
+msgid "Local direct switching"
+msgstr "Conmutación local directa"
+
+msgid "NPU Device"
+msgstr "Dispositivo NPU"
+
+msgid "No active LAN clients detected"
+msgstr "No se detectaron clientes LAN activos"
+
+msgid "No clients"
+msgstr "Sin clientes"
+
+msgid "No matching online clients"
+msgstr "Sin clientes en línea coincidentes"
+
+msgid "Offload Path"
+msgstr "Ruta de descarga"
+
+msgid "PPE Fast Lane"
+msgstr "Vía rápida PPE"
+
+msgid "PPE Hardware"
+msgstr "PPE Hardware"
+
+msgid "Packet Rate"
+msgstr "Tasa de paquetes"
+
+msgid "Pause"
+msgstr "Pausar"
+
+msgid "Paused"
+msgstr "Pausado"
+
+#, javascript-format
+msgid "Peak: %s %s"
+msgstr "Pico: %s %s"
+
+msgid "Poor"
+msgstr "Malo"
+
+msgid "Real-Time Forwarding Trend"
+msgstr "Tendencia de reenvío en tiempo real"
+
+msgid "Resume"
+msgstr "Reanudar"
+
+msgid "SoC Port View"
+msgstr "Vista de puertos SoC"
+
+msgid "SoftIRQ"
+msgstr "SoftIRQ"
+
+msgid "Switch between end-to-end client traffic flow and hardware GDM/CDM architecture."
+msgstr "Cambie entre el flujo de clientes de extremo a extremo y la arquitectura de puertos GDM/CDM."
+
+msgid "Throughput"
+msgstr "Rendimiento"
+
+msgid "Throughput / Offload"
+msgstr "Rendimiento / Descarga"
+
+msgid "WAN / Upstream"
+msgstr "WAN / Salida"
+
+msgid "Wired"
+msgstr "Cableado"

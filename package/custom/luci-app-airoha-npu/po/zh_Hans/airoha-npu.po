@@ -402,3 +402,183 @@ msgstr "WRED 已启用"
 
 msgid "WRED Off"
 msgstr "WRED 已关闭"
+
+#, javascript-format
+msgid "%d clients"
+msgstr "%d 个终端"
+
+#, javascript-format
+msgid "%d cores"
+msgstr "%d 核"
+
+#, javascript-format
+msgid "%d online clients"
+msgstr "%d 台在线终端"
+
+msgid "Access"
+msgstr "接入方式"
+
+msgid "All"
+msgstr "全部"
+
+msgid "All Healthy"
+msgstr "全部正常"
+
+msgid "Buffer %"
+msgstr "缓冲水位 (%)"
+
+msgid "CPU Path"
+msgstr "CPU 慢路径"
+
+msgid "CPU Slow Lane"
+msgstr "CPU 慢车道"
+
+msgid "CPU SoftIRQ"
+msgstr "CPU 软中断"
+
+msgid "Click any client to highlight its forwarding lane across PPE, Wi-Fi WED/NPU, or CPU."
+msgstr "点击任意终端可单独高亮其经由 PPE、Wi-Fi WED/NPU 或 CPU 的完整转发路径。"
+
+msgid "Client / IP · MAC"
+msgstr "终端 / IP · MAC"
+
+msgid "Client Flow View"
+msgstr "终端流量走向"
+
+msgid "Client Live Traffic"
+msgstr "终端实时流量"
+
+msgid "Client Traffic Path"
+msgstr "终端流量走向"
+
+msgid "Congestion / Drops"
+msgstr "拥塞 / 丢包"
+
+#, javascript-format
+msgid "Drops: %s"
+msgstr "丢包：%s"
+
+msgid "Fair"
+msgstr "一般"
+
+msgid "First packet / fallback"
+msgstr "首包建链 / 未卸载回落"
+
+msgid "Flows / Bytes"
+msgstr "流数 / 累计流量"
+
+msgid "Free"
+msgstr "空闲"
+
+msgid "Good"
+msgstr "良好"
+
+msgid "HW"
+msgstr "硬件"
+
+msgid "HW Forward"
+msgstr "硬件转发"
+
+msgid "Hardware Offload"
+msgstr "硬件卸载"
+
+msgid "Hardware counters read directly from AN7581 Frame Engine registers and sysfs 64-bit MIBs."
+msgstr "硬件计数直接来自 AN7581 帧转发引擎寄存器与 sysfs 64 位 MIB。"
+
+msgid "Idle"
+msgstr "待机"
+
+msgid "Intra-BSS"
+msgstr "同 BSS"
+
+msgid "Intra-BSS Offload"
+msgstr "同 BSS 直通"
+
+#, javascript-format
+msgid "Intra-BSS: %d"
+msgstr "同 BSS 直通：%d"
+
+msgid "LAN"
+msgstr "局域网"
+
+msgid "LAN / Intra-BSS"
+msgstr "内网 / 同 BSS 直通"
+
+msgid "Live"
+msgstr "实时"
+
+msgid "Live Down / Up"
+msgstr "实时下行 / 上行"
+
+msgid "Live Forwarding Path"
+msgstr "实时转发通路"
+
+msgid "Live Rate"
+msgstr "实时速率"
+
+msgid "Local direct switching"
+msgstr "芯片内直通 · 不经外网"
+
+msgid "NPU Device"
+msgstr "NPU 设备"
+
+msgid "No active LAN clients detected"
+msgstr "暂无活跃局域网终端"
+
+msgid "No clients"
+msgstr "无终端"
+
+msgid "No matching online clients"
+msgstr "无匹配的在线终端"
+
+msgid "Offload Path"
+msgstr "卸载通路"
+
+msgid "PPE Fast Lane"
+msgstr "PPE 硬件快车道"
+
+msgid "PPE Hardware"
+msgstr "PPE 硬件直通"
+
+msgid "Packet Rate"
+msgstr "包速率 (Kpps)"
+
+msgid "Pause"
+msgstr "暂停"
+
+msgid "Paused"
+msgstr "已暂停"
+
+#, javascript-format
+msgid "Peak: %s %s"
+msgstr "峰值：%s %s"
+
+msgid "Poor"
+msgstr "较差"
+
+msgid "Real-Time Forwarding Trend"
+msgstr "实时转发趋势"
+
+msgid "Resume"
+msgstr "继续"
+
+msgid "SoC Port View"
+msgstr "芯片端口视图"
+
+msgid "SoftIRQ"
+msgstr "软中断"
+
+msgid "Switch between end-to-end client traffic flow and hardware GDM/CDM architecture."
+msgstr "支持在端到端终端流量走向与硬件 GDM/CDM 端口架构视图之间一键切换。"
+
+msgid "Throughput"
+msgstr "吞吐 (Mbps)"
+
+msgid "Throughput / Offload"
+msgstr "总吞吐 / 卸载率"
+
+msgid "WAN / Upstream"
+msgstr "外网 / 上游"
+
+msgid "Wired"
+msgstr "有线"
