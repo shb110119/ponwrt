@@ -671,3 +671,6 @@ msgstr "WAN / Salida"
 
 msgid "Wired"
 msgstr "Cableado"
+
+msgid "Filter PPE flows by MAC (IPv4 & IPv6)"
+msgstr "Filtrar flujos PPE por MAC (IPv4 e IPv6)"

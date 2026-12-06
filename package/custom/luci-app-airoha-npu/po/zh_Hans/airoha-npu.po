@@ -582,3 +582,6 @@ msgstr "外网 / 上游"
 
 msgid "Wired"
 msgstr "有线"
+
+msgid "Filter PPE flows by MAC (IPv4 & IPv6)"
+msgstr "按 MAC 过滤该终端的全部 PPE 流（含 IPv4 与 IPv6）"

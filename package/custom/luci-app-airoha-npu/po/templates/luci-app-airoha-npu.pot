@@ -333,3 +333,6 @@ msgstr ""
 #: htdocs/luci-static/resources/view/airoha_npu/status.js:469
 msgid "Ethernet"
 msgstr ""
+
+msgid "Filter PPE flows by MAC (IPv4 & IPv6)"
+msgstr ""
