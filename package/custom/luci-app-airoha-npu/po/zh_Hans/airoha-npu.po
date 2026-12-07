@@ -585,3 +585,32 @@ msgstr "有线"
 
 msgid "Filter PPE flows by MAC (IPv4 & IPv6)"
 msgstr "按 MAC 过滤该终端的全部 PPE 流（含 IPv4 与 IPv6）"
+
+msgid "Hardware Interfaces"
+msgstr "硬件接口"
+
+msgid "Hardware Ports"
+msgstr "硬件端口状态"
+
+msgid "LAN Switching"
+msgstr "内网直通"
+
+msgid "Click any client to highlight its forwarding lane across PPE or CPU."
+msgstr "点击任意终端可单独高亮其经由 PPE 或 CPU 的完整转发路径。"
+
+#, javascript-format
+msgid "%d active"
+msgstr "%d 活动"
+
+msgid "Reset"
+msgstr "恢复默认"
+
+msgid "Resetting..."
+msgstr "正在恢复..."
+
+msgid "Restore stock governor, frequency limits, and exit overclock"
+msgstr "恢复默认调频策略与频率上下限，并退出超频状态"
+
+#, javascript-format
+msgid "CPU restored to defaults (%s, %s–%s)"
+msgstr "CPU 已恢复默认设置（%s，%s–%s）"

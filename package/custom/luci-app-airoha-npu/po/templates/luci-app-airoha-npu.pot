@@ -336,3 +336,32 @@ msgstr ""
 
 msgid "Filter PPE flows by MAC (IPv4 & IPv6)"
 msgstr ""
+
+msgid "Hardware Interfaces"
+msgstr ""
+
+msgid "Hardware Ports"
+msgstr ""
+
+msgid "LAN Switching"
+msgstr ""
+
+msgid "Click any client to highlight its forwarding lane across PPE or CPU."
+msgstr ""
+
+#, javascript-format
+msgid "%d active"
+msgstr ""
+
+msgid "Reset"
+msgstr ""
+
+msgid "Resetting..."
+msgstr ""
+
+msgid "Restore stock governor, frequency limits, and exit overclock"
+msgstr ""
+
+#, javascript-format
+msgid "CPU restored to defaults (%s, %s–%s)"
+msgstr ""

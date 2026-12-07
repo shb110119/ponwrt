@@ -8,7 +8,7 @@
 		},
 		"write": {
 			"ubus": {
-				"luci.airoha_npu": [ "setGovernor", "setMinFreq", "setMaxFreq", "setOverclock" ]
+				"luci.airoha_npu": [ "setGovernor", "setMinFreq", "setMaxFreq", "setOverclock", "resetCpuFreq" ]
 			}
 		}
 	}

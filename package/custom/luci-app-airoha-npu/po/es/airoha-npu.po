@@ -674,3 +674,32 @@ msgstr "Cableado"
 
 msgid "Filter PPE flows by MAC (IPv4 & IPv6)"
 msgstr "Filtrar flujos PPE por MAC (IPv4 e IPv6)"
+
+msgid "Hardware Interfaces"
+msgstr "Interfaces de hardware"
+
+msgid "Hardware Ports"
+msgstr "Puertos de hardware"
+
+msgid "LAN Switching"
+msgstr "Conmutación LAN"
+
+msgid "Click any client to highlight its forwarding lane across PPE or CPU."
+msgstr "Haga clic en cualquier cliente para resaltar su ruta de reenvío entre PPE o CPU."
+
+#, javascript-format
+msgid "%d active"
+msgstr "%d activos"
+
+msgid "Reset"
+msgstr "Restablecer"
+
+msgid "Resetting..."
+msgstr "Restableciendo..."
+
+msgid "Restore stock governor, frequency limits, and exit overclock"
+msgstr "Restaurar el gobernador y límites predeterminados y salir del overclock"
+
+#, javascript-format
+msgid "CPU restored to defaults (%s, %s–%s)"
+msgstr "CPU restablecida a valores predeterminados (%s, %s–%s)"

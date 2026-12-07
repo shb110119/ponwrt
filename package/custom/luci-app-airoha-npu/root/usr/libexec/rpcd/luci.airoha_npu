@@ -34,10 +34,14 @@ uci_persist_cpufreq() {
 	local key="$1" value="$2"
 
 	command -v uci > /dev/null 2>&1 || return 1
+	[ -f /etc/config/cpufreq ] || touch /etc/config/cpufreq 2>/dev/null || return 1
 	uci -q get cpufreq.cpufreq > /dev/null 2>&1 || \
 		uci -q set cpufreq.cpufreq=settings || return 1
 	uci -q set "cpufreq.cpufreq.$key=$value" || return 1
 	uci -q commit cpufreq || return 1
+	if [ -x /etc/init.d/airoha-npu ]; then
+		/etc/init.d/airoha-npu enabled 2>/dev/null || /etc/init.d/airoha-npu enable 2>/dev/null || true
+	fi
 	return 0
 }
 
@@ -125,14 +129,21 @@ soc_pll_regs() {
 
 # Current ARMPLL frequency in MHz, 0 if it cannot be determined.
 # Mirrors curr_armpll_clk_get(): posdiv 0 -> pcw*50, posdiv 1 -> pcw*25.
+# Verifies PCW stability across the POSDIV read so dynamic scaling cannot
+# produce a torn PCW/POSDIV combination (e.g. 36 * 50 = 1800 MHz).
 read_armpll_mhz() {
-	local pcw posdiv
+	local pcw posdiv pcw2
 
 	command -v devmem > /dev/null 2>&1 || { echo 0; return; }
 	soc_pll_regs "$1" || { echo 0; return; }
 
 	pcw=$(devmem $CR_CPUPLL_SDM_PCW 2>/dev/null)
 	posdiv=$(devmem $CR_CPUPLL_SDM_POSDIV 2>/dev/null)
+	pcw2=$(devmem $CR_CPUPLL_SDM_PCW 2>/dev/null)
+	if [ "$pcw" != "$pcw2" ] && [ -n "$pcw2" ]; then
+		pcw="$pcw2"
+		posdiv=$(devmem $CR_CPUPLL_SDM_POSDIV 2>/dev/null)
+	fi
 	[ -n "$pcw" ] && [ -n "$posdiv" ] || { echo 0; return; }
 
 	pcw=$(( ($pcw >> 24) & 0xff ))
@@ -421,7 +432,17 @@ parse_dt_reserved_memory() {
 
 detect_wed() {
 	WED_ACTIVE="false"
-	local w we
+	HAS_WIFI="false"
+	local _phy w we
+	for _phy in "${ROOT}"/sys/class/ieee80211/*; do
+		if [ -e "$_phy" ]; then
+			HAS_WIFI="true"
+			break
+		fi
+	done
+	# CONFIG_NET_AIROHA_SOC_WED=y registers /sys/kernel/debug/wed0 on every
+	# AN7581 board even with no Wi-Fi radio attached; require an actual PHY.
+	[ "$HAS_WIFI" = "true" ] || return
 	for w in "${ROOT}"/sys/kernel/debug/wed*; do
 		if [ -d "$w" ]; then
 			WED_ACTIVE="true"
@@ -900,7 +921,7 @@ discover_gdms() {
 load_static_cache() {
 	if [ -z "$ROOT" ] && [ -r "$STATIC_CACHE" ]; then
 		. "$STATIC_CACHE" 2>/dev/null
-		if [ "$C_CACHE_VER" = "2" ] && [ -n "$C_SOC" ] && [ "$C_NPU_LOADED" = "true" ]; then
+		if [ "$C_CACHE_VER" = "3" ] && [ -n "$C_SOC" ] && [ "$C_NPU_LOADED" = "true" ]; then
 			return 0
 		fi
 	fi
@@ -1000,6 +1021,7 @@ load_static_cache() {
 	fi
 
 	discover_gdms
+	C_HAS_WIFI="$HAS_WIFI"
 	C_WED_ACTIVE="$WED_ACTIVE"
 	C_GDM_META_JSON="$GDM_META_JSON"
 	C_SMAC_MAP_JSON="$SMAC_MAP_JSON"
@@ -1038,11 +1060,11 @@ load_static_cache() {
 	C_NPU_DEVICE_E=$(json_escape "${C_NPU_DEVICE:-}")
 	C_QDMA_POOL_PROFILE_E=$(json_escape "$C_QDMA_POOL_PROFILE")
 	to_uint "${C_NPU_CLOCK:-0}"; C_NPU_CLOCK=$_U
-	C_CACHE_VER=2
+	C_CACHE_VER=3
 
 	if [ -z "$ROOT" ]; then
 		{
-			printf 'C_CACHE_VER=2\n'
+			printf 'C_CACHE_VER=3\n'
 			printf 'C_SOC=%s\n' "$(sh_quote "$C_SOC")"
 			printf 'C_BOARD_MODEL=%s\n' "$(sh_quote "$C_BOARD_MODEL")"
 			printf 'C_BOARD_MODEL_E=%s\n' "$(sh_quote "$C_BOARD_MODEL_E")"
@@ -1060,6 +1082,7 @@ load_static_cache() {
 			printf 'C_QDMA_POOL_PROFILE_E=%s\n' "$(sh_quote "$C_QDMA_POOL_PROFILE_E")"
 			printf 'C_CPU_COUNT=%s\n' "$(sh_quote "$C_CPU_COUNT")"
 			printf 'C_THERMAL_PATH=%s\n' "$(sh_quote "$C_THERMAL_PATH")"
+			printf 'C_HAS_WIFI=%s\n' "$(sh_quote "$C_HAS_WIFI")"
 			printf 'C_WED_ACTIVE=%s\n' "$(sh_quote "$C_WED_ACTIVE")"
 			printf 'C_GDM_META_JSON=%s\n' "$(sh_quote "$C_GDM_META_JSON")"
 			printf 'C_SMAC_MAP_JSON=%s\n' "$(sh_quote "$C_SMAC_MAP_JSON")"
@@ -1073,6 +1096,33 @@ load_static_cache() {
 }
 
 get_status() {
+	# Sample live CPU frequency first (0 forks) before any helper spawns can
+	# cause ondemand to transiently ramp up.
+	local cpufreq_path="${ROOT}/sys/devices/system/cpu/cpufreq/policy0"
+	local cpu_cur_freq=0 cpu_hw_freq=0 cpu_governor="unknown" cpu_avail_governors=""
+	local cpu_min_freq=0 cpu_max_freq=0 cpu_avail_freqs="" boost_v="" boost_f=""
+
+	if [ -d "$cpufreq_path" ]; then
+		[ -r "$cpufreq_path/scaling_cur_freq" ] && read -r cpu_cur_freq < "$cpufreq_path/scaling_cur_freq" 2>/dev/null
+		[ -r "$cpufreq_path/cpuinfo_cur_freq" ] && read -r cpu_hw_freq < "$cpufreq_path/cpuinfo_cur_freq" 2>/dev/null
+		[ -r "$cpufreq_path/scaling_governor" ] && read -r cpu_governor < "$cpufreq_path/scaling_governor" 2>/dev/null
+		[ -r "$cpufreq_path/scaling_available_governors" ] && read -r cpu_avail_governors < "$cpufreq_path/scaling_available_governors" 2>/dev/null
+		[ -r "$cpufreq_path/scaling_min_freq" ] && read -r cpu_min_freq < "$cpufreq_path/scaling_min_freq" 2>/dev/null
+		[ -r "$cpufreq_path/scaling_max_freq" ] && read -r cpu_max_freq < "$cpufreq_path/scaling_max_freq" 2>/dev/null
+		[ -r "$cpufreq_path/scaling_available_frequencies" ] && read -r cpu_avail_freqs < "$cpufreq_path/scaling_available_frequencies" 2>/dev/null
+		if [ -r "${ROOT}/sys/devices/system/cpu/cpufreq/boost" ]; then
+			read -r boost_v < "${ROOT}/sys/devices/system/cpu/cpufreq/boost" 2>/dev/null || boost_v=""
+			if [ "$boost_v" = "1" ] && [ -r "$cpufreq_path/scaling_boost_frequencies" ]; then
+				read -r boost_f < "$cpufreq_path/scaling_boost_frequencies" 2>/dev/null || boost_f=""
+				[ -n "$boost_f" ] && cpu_avail_freqs="${cpu_avail_freqs} ${boost_f}"
+			fi
+		fi
+		to_uint "$cpu_cur_freq"; cpu_cur_freq=$_U
+		to_uint "$cpu_hw_freq"; cpu_hw_freq=$_U
+		to_uint "$cpu_min_freq"; cpu_min_freq=$_U
+		to_uint "$cpu_max_freq"; cpu_max_freq=$_U
+	fi
+
 	load_static_cache
 	local soc="$C_SOC"
 	local skip_ppe=0
@@ -1112,32 +1162,6 @@ get_status() {
 		intra_json="{\"enabled\":${ib_en},\"installed\":${ib_inst},\"udp_count\":${ib_udp},\"udp_limit\":${ib_lim},\"hw_errors\":${ib_err}}"
 	fi
 
-	# === CPU Frequency Status (0 forks via shell read) ===
-	local cpufreq_path="${ROOT}/sys/devices/system/cpu/cpufreq/policy0"
-	local cpu_cur_freq=0 cpu_hw_freq=0 cpu_governor="unknown" cpu_avail_governors=""
-	local cpu_min_freq=0 cpu_max_freq=0 cpu_avail_freqs="" boost_v="" boost_f=""
-
-	if [ -d "$cpufreq_path" ]; then
-		[ -r "$cpufreq_path/scaling_cur_freq" ] && read -r cpu_cur_freq < "$cpufreq_path/scaling_cur_freq" 2>/dev/null
-		[ -r "$cpufreq_path/cpuinfo_cur_freq" ] && read -r cpu_hw_freq < "$cpufreq_path/cpuinfo_cur_freq" 2>/dev/null
-		[ -r "$cpufreq_path/scaling_governor" ] && read -r cpu_governor < "$cpufreq_path/scaling_governor" 2>/dev/null
-		[ -r "$cpufreq_path/scaling_available_governors" ] && read -r cpu_avail_governors < "$cpufreq_path/scaling_available_governors" 2>/dev/null
-		[ -r "$cpufreq_path/scaling_min_freq" ] && read -r cpu_min_freq < "$cpufreq_path/scaling_min_freq" 2>/dev/null
-		[ -r "$cpufreq_path/scaling_max_freq" ] && read -r cpu_max_freq < "$cpufreq_path/scaling_max_freq" 2>/dev/null
-		[ -r "$cpufreq_path/scaling_available_frequencies" ] && read -r cpu_avail_freqs < "$cpufreq_path/scaling_available_frequencies" 2>/dev/null
-		if [ -r "${ROOT}/sys/devices/system/cpu/cpufreq/boost" ]; then
-			read -r boost_v < "${ROOT}/sys/devices/system/cpu/cpufreq/boost" 2>/dev/null || boost_v=""
-			if [ "$boost_v" = "1" ] && [ -r "$cpufreq_path/scaling_boost_frequencies" ]; then
-				read -r boost_f < "$cpufreq_path/scaling_boost_frequencies" 2>/dev/null || boost_f=""
-				[ -n "$boost_f" ] && cpu_avail_freqs="${cpu_avail_freqs} ${boost_f}"
-			fi
-		fi
-		to_uint "$cpu_cur_freq"; cpu_cur_freq=$_U
-		to_uint "$cpu_hw_freq"; cpu_hw_freq=$_U
-		to_uint "$cpu_min_freq"; cpu_min_freq=$_U
-		to_uint "$cpu_max_freq"; cpu_max_freq=$_U
-	fi
-
 	# === CPU Temperature (0 forks via cached thermal path) ===
 	local cpu_temp=0 temp_raw=0
 	if [ -n "$C_THERMAL_PATH" ] && [ -r "$C_THERMAL_PATH" ]; then
@@ -1146,12 +1170,19 @@ get_status() {
 		[ "$temp_raw" -gt 0 ] && cpu_temp=$((temp_raw / 1000))
 	fi
 
-	# Read the actual PLL frequency from hardware (detects overclock).
-	local pll_freq=$(read_armpll_mhz "$soc")
-	to_uint "$pll_freq"; pll_freq=$_U
+	# Read the actual PLL frequency from hardware when direct-PLL OC is possible
+	# (performance governor or kernel reported <unknown>/0); otherwise derive MHz
+	# from sysfs with 0 forks and no dynamic-scaling race.
+	local pll_freq=0
+	if [ "$cpu_hw_freq" -gt 0 ] && [ "$cpu_governor" != "performance" ]; then
+		pll_freq=$((cpu_hw_freq / 1000))
+	else
+		pll_freq=$(read_armpll_mhz "$soc")
+		to_uint "$pll_freq"; pll_freq=$_U
+	fi
 
-	printf '{"board_model":"%s","wed_active":%s,"npu_mt7916_rx":%s,"npu_version":"%s","npu_loaded":%s,"npu_device":"%s","npu_clock":%d,"npu_cores":%d,"offload_bound":%d,"offload_total":%d,"memory_regions":%s,"qdma_regions":%s,"qdma_pool_profile":"%s","intra_bss":%s,"smac_map":%s,"cpu_cur_freq":%d,"cpu_hw_freq":%d,"cpu_governor":"%s","cpu_avail_governors":"%s","cpu_min_freq":%d,"cpu_max_freq":%d,"cpu_avail_freqs":"%s","cpu_count":%d,"pll_freq_mhz":%d,"soc":"%s","oc_min_mhz":%d,"oc_max_mhz":%d,"cpu_temp":%d}' \
-		"$C_BOARD_MODEL_E" "$C_WED_ACTIVE" "$C_NPU_MT7916_RX" \
+	printf '{"board_model":"%s","has_wifi":%s,"wed_active":%s,"npu_mt7916_rx":%s,"npu_version":"%s","npu_loaded":%s,"npu_device":"%s","npu_clock":%d,"npu_cores":%d,"offload_bound":%d,"offload_total":%d,"memory_regions":%s,"qdma_regions":%s,"qdma_pool_profile":"%s","intra_bss":%s,"smac_map":%s,"cpu_cur_freq":%d,"cpu_hw_freq":%d,"cpu_governor":"%s","cpu_avail_governors":"%s","cpu_min_freq":%d,"cpu_max_freq":%d,"cpu_avail_freqs":"%s","cpu_count":%d,"pll_freq_mhz":%d,"soc":"%s","oc_min_mhz":%d,"oc_max_mhz":%d,"cpu_temp":%d}' \
+		"$C_BOARD_MODEL_E" "${C_HAS_WIFI:-false}" "$C_WED_ACTIVE" "$C_NPU_MT7916_RX" \
 		"$C_NPU_VER_E" "$C_NPU_LOADED" "$C_NPU_DEVICE_E" "$C_NPU_CLOCK" "$C_NPU_CORES" "$offload_bound" "$offload_total" "$C_REGIONS" \
 		"$C_QDMA_REGIONS" "$C_QDMA_POOL_PROFILE_E" "$intra_json" "$C_SMAC_MAP_JSON" \
 		"$cpu_cur_freq" "$cpu_hw_freq" "${cpu_governor:-unknown}" "$cpu_avail_governors" "$cpu_min_freq" "$cpu_max_freq" "$cpu_avail_freqs" "$C_CPU_COUNT" "$pll_freq" "${soc:-unknown}" \
@@ -1581,6 +1612,71 @@ set_overclock() {
 		"$soc" "$target_mhz" "$actual" "$pcw_int" "$posdiv" "$warn"
 }
 
+# Restore stock cpufreq governor and hardware min/max bounds, exiting any
+# direct-PLL overclock and clearing saved /etc/config/cpufreq overrides.
+reset_cpufreq() {
+	local path=/sys/devices/system/cpu/cpufreq/policy0
+	local avail_govs avail_freqs def_gov="" minf=0 maxf=0 f hw_cur=""
+
+	if [ ! -d "$path" ]; then
+		echo '{"error":"cpufreq interface not available"}'
+		return
+	fi
+
+	avail_govs=$(cat "$path/scaling_available_governors" 2>/dev/null)
+	for g in ondemand schedutil conservative performance; do
+		case " $avail_govs " in
+			*" $g "*) def_gov="$g"; break ;;
+		esac
+	done
+	[ -n "$def_gov" ] || def_gov=$(echo "$avail_govs" | awk '{print $1}')
+
+	avail_freqs=$(cpufreq_selectable)
+	[ -r "$path/cpuinfo_min_freq" ] && read -r minf < "$path/cpuinfo_min_freq" 2>/dev/null
+	[ -r "$path/cpuinfo_max_freq" ] && read -r maxf < "$path/cpuinfo_max_freq" 2>/dev/null
+	to_uint "$minf"; minf=$_U
+	to_uint "$maxf"; maxf=$_U
+	# Ensure maxf is selectable (e.g. when boost is off on AN7583)
+	if [ -n "$avail_freqs" ]; then
+		local lo=0 hi=0
+		for f in $avail_freqs; do
+			to_uint "$f"; f=$_U
+			[ "$f" -gt 0 ] || continue
+			[ "$lo" -eq 0 ] || [ "$f" -lt "$lo" ] && lo="$f"
+			[ "$f" -gt "$hi" ] && hi="$f"
+		done
+		[ "$lo" -gt 0 ] && [ "$minf" -lt "$lo" ] && minf="$lo"
+		[ "$hi" -gt 0 ] && { [ "$maxf" -eq 0 ] || [ "$maxf" -gt "$hi" ]; } && maxf="$hi"
+	fi
+
+	# Wide bounds first (max before min) to avoid transient min > max rejection
+	[ "$maxf" -gt 0 ] && echo "$maxf" > "$path/scaling_max_freq" 2>/dev/null
+	[ "$minf" -gt 0 ] && echo "$minf" > "$path/scaling_min_freq" 2>/dev/null
+
+	# Switching governor makes BL31 reprogram ARMPLL back to the stock OPP table.
+	# If direct-PLL OC left cpuinfo_cur_freq unreadable and we were already on
+	# def_gov, briefly nudge via powersave so BL31 executes set_performance_state.
+	[ -n "$def_gov" ] && echo "$def_gov" > "$path/scaling_governor" 2>/dev/null
+	[ -r "$path/cpuinfo_cur_freq" ] && read -r hw_cur < "$path/cpuinfo_cur_freq" 2>/dev/null || hw_cur=""
+	to_uint "$hw_cur"
+	if [ "$_U" -eq 0 ] && [ -n "$def_gov" ]; then
+		case " $avail_govs " in
+			*" powersave "*)
+				echo powersave > "$path/scaling_governor" 2>/dev/null
+				echo "$def_gov" > "$path/scaling_governor" 2>/dev/null
+				;;
+		esac
+	fi
+
+	if command -v uci > /dev/null 2>&1 && [ -f /etc/config/cpufreq ]; then
+		uci -q delete cpufreq.cpufreq 2>/dev/null || true
+		uci -q commit cpufreq 2>/dev/null || true
+	fi
+
+	printf '{"result":"ok","governor":"%s","min_freq":%d,"max_freq":%d}' \
+		"$(json_escape "${def_gov:-unknown}")" "$minf" "$maxf"
+}
+
 # devmem prints "0x....." on success and nothing on failure. Feeding an
 # empty result into $(( )) is a hard syntax error in ash: the variable stays
 # unset and then serialises into malformed JSON ("iq":,...) which kills the
@@ -1779,7 +1875,7 @@ get_frame_engine() {
 		qdma0_json="{\"total\":${q0_total},\"free\":${q0_free},\"min_free\":${q0_min_free},\"wred\":${q0_wred}}"
 	fi
 
-	printf '{"soc":"%s","ts_ms":%d,"wed_active":%s,"pse_ports":[%s],"pse_used":%d,"pse_free":%d,' "$soc" "$ts_ms" "$C_WED_ACTIVE" "$pse_ports" "$pse_used" "$pse_free"
+	printf '{"soc":"%s","ts_ms":%d,"has_wifi":%s,"wed_active":%s,"pse_ports":[%s],"pse_used":%d,"pse_free":%d,' "$soc" "$ts_ms" "${C_HAS_WIFI:-false}" "$C_WED_ACTIVE" "$pse_ports" "$pse_used" "$pse_free"
 	printf '"gdm_meta":%s,"gdm1":%s,"gdm2":%s,"gdm3":%s,"gdm4":%s,' "$C_GDM_META_JSON" "$gdm1_j" "$gdm2_j" "$gdm3_j" "$gdm4_j"
 	printf '"cdm1":{"tx":%d,"rx_cpu":%d,"rx_hwf":%d,"rx_cpu_drop":%d,"rx_hwf_drop":%d},' "$cdm1_tx" "$cdm1_rxcpu" "$cdm1_rxhwf" "$cdm1_rxcpud" "$cdm1_rxhwfd"
 	printf '"cdm2":{"tx":%d,"rx_cpu":%d,"rx_hwf":%d,"rx_cpu_drop":%d,"rx_hwf_drop":%d},' "$cdm2_tx" "$cdm2_rxcpu" "$cdm2_rxhwf" "$cdm2_rxcpud" "$cdm2_rxhwfd"
@@ -1789,7 +1885,7 @@ get_frame_engine() {
 
 case "$1" in
 	list)
-		echo '{"getStatus":{"skip_ppe_counts":"bool"},"getPpeEntries":{},"getFrameEngine":{},"setGovernor":{"governor":"str"},"setMinFreq":{"freq":"int"},"setMaxFreq":{"freq":"int"},"setOverclock":{"freq_mhz":"int"}}'
+		echo '{"getStatus":{"skip_ppe_counts":"bool"},"getPpeEntries":{},"getFrameEngine":{},"setGovernor":{"governor":"str"},"setMinFreq":{"freq":"int"},"setMaxFreq":{"freq":"int"},"setOverclock":{"freq_mhz":"int"},"resetCpuFreq":{}}'
 		;;
 	call)
 		case "$2" in
@@ -1816,6 +1912,9 @@ case "$1" in
 			setOverclock)
 				read input
 				set_overclock "$input"
+				;;
+			resetCpuFreq)
+				reset_cpufreq
 				;;
 			getFrameEngine)
 				get_frame_engine

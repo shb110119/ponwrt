@@ -11,6 +11,7 @@ var callSetGovernor = rpc.declare({ object: 'luci.airoha_npu', method: 'setGover
 var callSetMinFreq = rpc.declare({ object: 'luci.airoha_npu', method: 'setMinFreq', params: ['freq'] });
 var callSetMaxFreq = rpc.declare({ object: 'luci.airoha_npu', method: 'setMaxFreq', params: ['freq'] });
 var callSetOverclock = rpc.declare({ object: 'luci.airoha_npu', method: 'setOverclock', params: ['freq_mhz'] });
+var callResetCpuFreq = rpc.declare({ object: 'luci.airoha_npu', method: 'resetCpuFreq' });
 
 /*
  * Scoped stylesheet prefixed with .anpu- so it never leaks into other LuCI
@@ -121,12 +122,15 @@ var viewCSS = '\
 .anpu-oc-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding-top:8px;border-top:1px solid var(--anpu-bd-low);font-size:12px}\
 .anpu-oc-inp{width:86px!important;min-width:74px!important;height:30px!important;min-height:30px!important;padding:0 8px!important;font-size:12px!important;margin:0!important;background:var(--anpu-bg-inp)!important;color:var(--anpu-fg)!important;border-color:var(--anpu-bd)!important}\
 .anpu-topo-stage{position:relative;width:100%;min-width:700px;height:372px;border-radius:10px;border:1px solid var(--anpu-bd);background:var(--anpu-bg-sub);overflow:hidden}\
+.anpu-topo-stage-compact{height:296px}\
 .anpu-topo-svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}\
 .anpu-topo-col{position:absolute;top:14px;bottom:14px;display:flex;flex-direction:column;justify-content:space-between;gap:8px;z-index:2}\
 .anpu-topo-col-l{left:14px;width:184px;justify-content:center;gap:18px}\
 .anpu-topo-col-l-soc{left:14px;width:184px}\
 .anpu-topo-col-c{left:50%;transform:translateX(-50%);width:228px}\
+.anpu-topo-col-c-2{justify-content:center;gap:22px}\
 .anpu-topo-col-r{right:14px;width:214px}\
+.anpu-topo-col-r-few{justify-content:center;gap:12px}\
 .anpu-node{background:var(--anpu-bg);color:var(--anpu-fg-2);border:1px solid var(--anpu-bd);border-radius:8px;padding:8px 10px;cursor:pointer;transition:border-color .15s,box-shadow .15s,opacity .15s;min-width:0}\
 .anpu-node strong{color:var(--anpu-fg)}\
 .anpu-node:hover{border-color:var(--anpu-pri)}\
@@ -976,7 +980,14 @@ function processSnapshot(st, ppe, fe) {
 	_st.prevStaBytes = nextStaBytes;
 	_st.prevBandStats = nextBandStats;
 
+	var hasWifi = !!(
+		(fe && fe.has_wifi) || (st && st.has_wifi) ||
+		(fe && fe.wed_active) || (st && st.wed_active) || (st && st.npu_mt7916_rx) ||
+		wifiBands.length > 0 || wifiStations.length > 0
+	);
+
 	var metrics = {
+		hasWifi: hasWifi,
 		totalMbps: totalMbps, hwMbps: hwMbps, cpuMbps: cpuMbps, offloadPct: offloadPct,
 		ppeLaneMbps: ppeLaneMbps, npuLaneMbps: npuLaneMbps, localMbps: localMbps,
 		wifiTotalMbps: wifiTotalMbps, wanDownMbps: wanDownMbps, wanUpMbps: wanUpMbps,
@@ -1011,6 +1022,14 @@ function showRpcWarning(r) {
 	if (r && r.warning) ui.addNotification(null, E('p', {}, r.warning), 'warning');
 }
 
+function refreshCpuNow() {
+	return L.resolveDefault(callNpuStatus(true), null).then(function(st) {
+		if (!st || !_st.latest || !_st.latest.metrics) return;
+		_st.latest.st = Object.assign({}, _st.latest.st || {}, st);
+		updateAllDom();
+	});
+}
+
 function renderGovSelect(avail, active) {
 	var gs = (avail || '').trim().split(/\s+/).filter(Boolean);
 	if (!gs.length) return E('span', { 'class': 'anpu-muted' }, _('N/A'));
@@ -1024,7 +1043,10 @@ function renderGovSelect(avail, active) {
 			else { previous = sel.value; showRpcWarning(r); }
 		}).catch(function(e) {
 			sel.value = previous; ui.addNotification(null, E('p', {}, _('Could not set the governor: %s').format(e.message)), 'error');
-		}).then(function() { sel.disabled = false; });
+		}).then(function() {
+			sel.disabled = false;
+			return refreshCpuNow();
+		});
 	});
 	return sel;
 }
@@ -1051,7 +1073,10 @@ function renderFreqSelect(kind, avail, cur) {
 		}).catch(function(e) {
 			sel.value = previous;
 			ui.addNotification(null, E('p', {}, (isMin ? _('Could not set the minimum frequency: %s') : _('Could not set the maximum frequency: %s')).format(e.message)), 'error');
-		}).then(function() { sel.disabled = false; });
+		}).then(function() {
+			sel.disabled = false;
+			return refreshCpuNow();
+		});
 	});
 	return sel;
 }
@@ -1080,6 +1105,7 @@ function applyOverclock(btn, mhz) {
 	}).then(function() {
 		btn.disabled = false;
 		btn.textContent = _('Apply');
+		return refreshCpuNow();
 	});
 }
 
@@ -1106,11 +1132,34 @@ function renderOcControls(soc, ocMin, ocMax) {
 			else applyOverclock(btn, f);
 		}
 	}, _('Apply'));
+	var resetBtn = E('button', {
+		'type': 'button', 'class': 'anpu-btn',
+		'title': _('Restore stock governor, frequency limits, and exit overclock'),
+		'click': function() {
+			resetBtn.disabled = true;
+			resetBtn.textContent = _('Resetting...');
+			callResetCpuFreq().then(function(r) {
+				if (r && r.error) {
+					ui.addNotification(null, E('p', {}, _('Failed: %s').format(r.error)), 'error');
+				} else if (r && r.result === 'ok') {
+					ui.addNotification(null, E('p', {}, _('CPU restored to defaults (%s, %s–%s)').format(
+						r.governor || 'ondemand', fmtFreq(r.min_freq), fmtFreq(r.max_freq))), 'info');
+				}
+			}).catch(function(e) {
+				ui.addNotification(null, E('p', {}, _('Failed: %s').format(e.message)), 'error');
+			}).then(function() {
+				resetBtn.disabled = false;
+				resetBtn.textContent = _('Reset');
+				return refreshCpuNow();
+			});
+		}
+	}, _('Reset'));
 	return E('div', { 'class': 'anpu-oc-row' }, [
 		E('span', { 'class': 'anpu-muted' }, _('Overclock')),
 		inp,
 		E('span', { 'class': 'anpu-muted anpu-mono' }, 'MHz'),
-		btn
+		btn,
+		resetBtn
 	]);
 }
 
@@ -1164,10 +1213,12 @@ function renderTopologySection() {
 		return;
 	}
 
+	var hasWifi = !!M.hasWifi;
 	var clients = (_st.latest.clients || []).slice(0, 5);
 	var focus = _st.focusedClient;
 	var cHw = 'var(--anpu-ok)';
 	var cWifi = 'var(--anpu-wifi)';
+	var cLocal = hasWifi ? cWifi : '#0284c7';
 	var cWarn = M.sirqPct > 50 ? 'var(--anpu-err)' : 'var(--anpu-warn)';
 	var toneColor = function(t) { return t === 'ok' ? cHw : t === 'wifi' ? cWifi : t === 'warn' ? cWarn : 'var(--anpu-bd)'; };
 
@@ -1177,10 +1228,40 @@ function renderTopologySection() {
 		var wanTag = M.wanIface
 			? ((M.wanPhysIface && M.wanPhysIface !== M.wanIface) ? (M.wanIface + ' (' + M.wanPhysIface + ')') : M.wanIface)
 			: ('GDM' + (M.wanGdm || 2));
+		var compactStage = !hasWifi && clients.length <= 3;
+
+		var centerLanes = [
+			E('div', { 'class': 'anpu-node', 'data-cf': 'lane-ppe', 'style': 'border-left:3px solid ' + cHw }, [
+				E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;font-size:12px' }, [
+					E('strong', {}, _('PPE Fast Lane')),
+					E('span', { 'class': 'anpu-badge ' + (M.offloadPct < 60 && M.totalMbps > 1 ? 'anpu-badge-err' : 'anpu-badge-ok') }, M.offloadPct.toFixed(1) + '%')
+				]),
+				E('div', { 'class': 'anpu-mono', 'style': 'font-size:15px;font-weight:700;margin-top:4px;color:' + cHw }, fmtRate(M.ppeLaneMbps)),
+				E('div', { 'class': 'anpu-muted', 'style': 'font-size:11px;margin-top:2px' }, 'P4+P8 \u00b7 ' + _('Bound') + ' ' + (st.offload_bound || 0))
+			])
+		];
+		if (hasWifi) {
+			centerLanes.push(E('div', { 'class': 'anpu-node', 'data-cf': 'lane-npu', 'style': 'border-left:3px solid ' + cWifi }, [
+				E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;font-size:12px' }, [
+					E('strong', {}, 'Wi-Fi WED + NPU'),
+					E('span', { 'class': 'anpu-mono', 'style': 'font-size:11px;color:' + (M.p7.stalled ? 'var(--anpu-err)' : 'var(--anpu-muted)') }, 'P7 IQ ' + M.p7.iq)
+				]),
+				E('div', { 'class': 'anpu-mono', 'style': 'font-size:15px;font-weight:700;margin-top:4px;color:' + cWifi }, fmtRate(M.npuLaneMbps)),
+				E('div', { 'class': 'anpu-muted', 'style': 'font-size:11px;margin-top:2px' }, _('Intra-BSS: %d').format(M.ibssCnt))
+			]));
+		}
+		centerLanes.push(E('div', { 'class': 'anpu-node', 'data-cf': 'lane-cpu', 'style': 'border-left:3px solid ' + cWarn }, [
+			E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;font-size:12px' }, [
+				E('strong', {}, _('CPU Slow Lane')),
+				E('span', { 'class': 'anpu-mono', 'style': 'font-size:11.5px;font-weight:600;color:' + cWarn }, M.sirqPct.toFixed(1) + '%')
+			]),
+			E('div', { 'class': 'anpu-mono', 'style': 'font-size:15px;font-weight:700;margin-top:4px;color:' + cWarn }, fmtRate(M.cpuMbps)),
+			E('div', { 'class': 'anpu-muted', 'style': 'font-size:11px;margin-top:2px' }, 'CDM1/CDM2 \u00b7 ' + _('First packet / fallback'))
+		]));
 
 		// Desktop 3-column Client Flow Stage
 		var svg = makeSvgEl('svg', { 'class': 'anpu-topo-svg' });
-		var stage = E('div', { 'class': 'anpu-topo-stage', 'id': 'anpu-cf-stage' }, [
+		var stage = E('div', { 'class': 'anpu-topo-stage' + (compactStage ? ' anpu-topo-stage-compact' : ''), 'id': 'anpu-cf-stage' }, [
 			svg,
 			// Left col: WAN + Local Direct
 			E('div', { 'class': 'anpu-topo-col anpu-topo-col-l' }, [
@@ -1194,42 +1275,17 @@ function renderTopologySection() {
 				]),
 				E('div', { 'class': 'anpu-node', 'data-cf': 'local' }, [
 					E('div', { 'style': 'display:flex;justify-content:space-between;font-size:12px' }, [
-						E('strong', {}, _('LAN / Intra-BSS')),
+						E('strong', {}, hasWifi ? _('LAN / Intra-BSS') : _('LAN Switching')),
 						E('span', { 'class': 'anpu-mono anpu-muted' }, 'LAN')
 					]),
-					E('div', { 'class': 'anpu-mono', 'style': 'font-size:14px;font-weight:700;margin-top:4px;color:' + cWifi }, fmtRate(localMbps)),
+					E('div', { 'class': 'anpu-mono', 'style': 'font-size:14px;font-weight:700;margin-top:4px;color:' + cLocal }, fmtRate(localMbps)),
 					E('div', { 'class': 'anpu-muted', 'style': 'font-size:11px;margin-top:2px' }, _('Local direct switching'))
 				])
 			]),
-			// Center col: 3 Forwarding Lanes
-			E('div', { 'class': 'anpu-topo-col anpu-topo-col-c' }, [
-				E('div', { 'class': 'anpu-node', 'data-cf': 'lane-ppe', 'style': 'border-left:3px solid ' + cHw }, [
-					E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;font-size:12px' }, [
-						E('strong', {}, _('PPE Fast Lane')),
-						E('span', { 'class': 'anpu-badge ' + (M.offloadPct < 60 && M.totalMbps > 1 ? 'anpu-badge-err' : 'anpu-badge-ok') }, M.offloadPct.toFixed(1) + '%')
-					]),
-					E('div', { 'class': 'anpu-mono', 'style': 'font-size:15px;font-weight:700;margin-top:4px;color:' + cHw }, fmtRate(M.ppeLaneMbps)),
-					E('div', { 'class': 'anpu-muted', 'style': 'font-size:11px;margin-top:2px' }, 'P4+P8 \u00b7 ' + _('Bound') + ' ' + (st.offload_bound || 0))
-				]),
-				E('div', { 'class': 'anpu-node', 'data-cf': 'lane-npu', 'style': 'border-left:3px solid ' + cWifi }, [
-					E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;font-size:12px' }, [
-						E('strong', {}, 'Wi-Fi WED + NPU'),
-						E('span', { 'class': 'anpu-mono', 'style': 'font-size:11px;color:' + (M.p7.stalled ? 'var(--anpu-err)' : 'var(--anpu-muted)') }, 'P7 IQ ' + M.p7.iq)
-					]),
-					E('div', { 'class': 'anpu-mono', 'style': 'font-size:15px;font-weight:700;margin-top:4px;color:' + cWifi }, fmtRate(M.npuLaneMbps)),
-					E('div', { 'class': 'anpu-muted', 'style': 'font-size:11px;margin-top:2px' }, _('Intra-BSS: %d').format(M.ibssCnt))
-				]),
-				E('div', { 'class': 'anpu-node', 'data-cf': 'lane-cpu', 'style': 'border-left:3px solid ' + cWarn }, [
-					E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;font-size:12px' }, [
-						E('strong', {}, _('CPU Slow Lane')),
-						E('span', { 'class': 'anpu-mono', 'style': 'font-size:11.5px;font-weight:600;color:' + cWarn }, M.sirqPct.toFixed(1) + '%')
-					]),
-					E('div', { 'class': 'anpu-mono', 'style': 'font-size:15px;font-weight:700;margin-top:4px;color:' + cWarn }, fmtRate(M.cpuMbps)),
-					E('div', { 'class': 'anpu-muted', 'style': 'font-size:11px;margin-top:2px' }, 'CDM1/CDM2 \u00b7 ' + _('First packet / fallback'))
-				])
-			]),
+			// Center col: 2 (wired-only) or 3 (Wi-Fi) Forwarding Lanes
+			E('div', { 'class': 'anpu-topo-col anpu-topo-col-c' + (!hasWifi ? ' anpu-topo-col-c-2' : '') }, centerLanes),
 			// Right col: Top 5 Live Clients
-			E('div', { 'class': 'anpu-topo-col anpu-topo-col-r' }, clients.length ? clients.map(function(c) {
+			E('div', { 'class': 'anpu-topo-col anpu-topo-col-r' + (clients.length <= 3 ? ' anpu-topo-col-r-few' : '') }, clients.length ? clients.map(function(c) {
 				var col = toneColor(c.pathTone);
 				var isSel = focus === c.mac;
 				var cls = 'anpu-node' + (isSel ? ' anpu-node-sel' : (focus ? ' anpu-node-dim' : ''));
@@ -1256,31 +1312,35 @@ function renderTopologySection() {
 		]);
 
 		// Mobile Vertical Client Flow Stack (zero horizontal scrolling)
+		var mobLanes = [
+			E('div', { 'class': 'anpu-node', 'style': 'border-top:2.5px solid ' + cHw }, [
+				E('div', { 'style': 'font-size:11px;font-weight:700' }, 'PPE'),
+				E('div', { 'class': 'anpu-mono', 'style': 'font-size:11.5px;color:' + cHw }, fmtRate(M.ppeLaneMbps))
+			])
+		];
+		if (hasWifi) {
+			mobLanes.push(E('div', { 'class': 'anpu-node', 'style': 'border-top:2.5px solid ' + cWifi }, [
+				E('div', { 'style': 'font-size:11px;font-weight:700' }, 'WED/NPU'),
+				E('div', { 'class': 'anpu-mono', 'style': 'font-size:11.5px;color:' + cWifi }, fmtRate(M.npuLaneMbps))
+			]));
+		}
+		mobLanes.push(E('div', { 'class': 'anpu-node', 'style': 'border-top:2.5px solid ' + cWarn }, [
+			E('div', { 'style': 'font-size:11px;font-weight:700' }, 'CPU'),
+			E('div', { 'class': 'anpu-mono', 'style': 'font-size:11.5px;color:' + cWarn }, fmtRate(M.cpuMbps))
+		]));
+
 		var mob = E('div', { 'class': 'anpu-topo-mob' }, [
 			E('div', { 'style': 'display:grid;grid-template-columns:1fr 1fr;gap:8px' }, [
 				E('div', { 'class': 'anpu-node' }, [
-					E('div', { 'style': 'font-size:11.5px;font-weight:700' }, _('WAN / Upstream') + (M.wanIface ? ' (' + M.wanIface + ')' : '')),
+					E('div', { 'style': 'font-size:11.5px;font-weight:700' }, _('WAN / Upstream') + (M.wanIface ? ' (' + wanTag + ')' : '')),
 					E('div', { 'class': 'anpu-mono', 'style': 'font-size:12px;font-weight:700;margin-top:2px;color:' + cHw }, '\u2193 ' + fmtRate(M.wanDownMbps) + ' / \u2191 ' + fmtRate(M.wanUpMbps))
 				]),
 				E('div', { 'class': 'anpu-node' }, [
-					E('div', { 'style': 'font-size:11.5px;font-weight:700' }, _('LAN / Intra-BSS')),
-					E('div', { 'class': 'anpu-mono', 'style': 'font-size:12px;font-weight:700;margin-top:2px;color:' + cWifi }, fmtRate(localMbps))
+					E('div', { 'style': 'font-size:11.5px;font-weight:700' }, hasWifi ? _('LAN / Intra-BSS') : _('LAN Switching')),
+					E('div', { 'class': 'anpu-mono', 'style': 'font-size:12px;font-weight:700;margin-top:2px;color:' + cLocal }, fmtRate(localMbps))
 				])
 			]),
-			E('div', { 'style': 'display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px' }, [
-				E('div', { 'class': 'anpu-node', 'style': 'border-top:2.5px solid ' + cHw }, [
-					E('div', { 'style': 'font-size:11px;font-weight:700' }, 'PPE'),
-					E('div', { 'class': 'anpu-mono', 'style': 'font-size:11.5px;color:' + cHw }, fmtRate(M.ppeLaneMbps))
-				]),
-				E('div', { 'class': 'anpu-node', 'style': 'border-top:2.5px solid ' + cWifi }, [
-					E('div', { 'style': 'font-size:11px;font-weight:700' }, 'WED/NPU'),
-					E('div', { 'class': 'anpu-mono', 'style': 'font-size:11.5px;color:' + cWifi }, fmtRate(M.npuLaneMbps))
-				]),
-				E('div', { 'class': 'anpu-node', 'style': 'border-top:2.5px solid ' + cWarn }, [
-					E('div', { 'style': 'font-size:11px;font-weight:700' }, 'CPU'),
-					E('div', { 'class': 'anpu-mono', 'style': 'font-size:11.5px;color:' + cWarn }, fmtRate(M.cpuMbps))
-				])
-			])
+			E('div', { 'style': 'display:grid;grid-template-columns:repeat(' + (hasWifi ? 3 : 2) + ',minmax(0,1fr));gap:6px' }, mobLanes)
 		].concat(clients.map(function(c) {
 			var col = toneColor(c.pathTone);
 			return E('div', {
@@ -1318,7 +1378,7 @@ function renderTopologySection() {
 			}
 			var rWan = rectOf('wan'), rLoc = rectOf('local');
 			var rPpe = rectOf('lane-ppe'), rNpu = rectOf('lane-npu'), rCpu = rectOf('lane-cpu');
-			if (!rWan || !rPpe || !rNpu || !rCpu) return;
+			if (!rWan || !rPpe || !rCpu) return;
 
 			var ppeMacs = [], npuMacs = [], cpuMacs = [];
 			clients.forEach(function(c) {
@@ -1328,7 +1388,7 @@ function renderTopologySection() {
 				if (c.pathTone === 'warn') {
 					cpuMacs.push(c.mac);
 					drawSvgCurve(svg, rCpu.r, rCpu.cy, rC.l, rC.cy, c.totalRate, cWarn, hl);
-				} else if (c.pathTone === 'wifi') {
+				} else if (c.pathTone === 'wifi' && rNpu) {
 					npuMacs.push(c.mac);
 					drawSvgCurve(svg, rNpu.r, rNpu.cy, rC.l, rC.cy, c.totalRate, cWifi, hl);
 				} else {
@@ -1337,11 +1397,15 @@ function renderTopologySection() {
 				}
 			});
 			drawSvgCurve(svg, rWan.r, rWan.cy - 6, rPpe.l, rPpe.cy, Math.min(wanTot, M.ppeLaneMbps), cHw, !focus || ppeMacs.indexOf(focus) !== -1);
-			drawSvgCurve(svg, rWan.r, rWan.cy + 4, rNpu.l, rNpu.cy - 6, Math.min(wanTot, M.npuLaneMbps), cWifi, !focus || npuMacs.indexOf(focus) !== -1);
-			drawSvgCurve(svg, rWan.r, rWan.cy + 10, rCpu.l, rCpu.cy - 4, Math.min(wanTot, M.cpuMbps), cWarn, !focus || cpuMacs.indexOf(focus) !== -1);
+			if (rNpu) {
+				drawSvgCurve(svg, rWan.r, rWan.cy + 4, rNpu.l, rNpu.cy - 6, Math.min(wanTot, M.npuLaneMbps), cWifi, !focus || npuMacs.indexOf(focus) !== -1);
+			}
+			drawSvgCurve(svg, rWan.r, rWan.cy + (rNpu ? 10 : 6), rCpu.l, rCpu.cy - 4, Math.min(wanTot, M.cpuMbps), cWarn, !focus || cpuMacs.indexOf(focus) !== -1);
 			if (rLoc) {
 				drawSvgCurve(svg, rLoc.r, rLoc.cy - 6, rPpe.l, rPpe.cy + 10, Math.min(localMbps, M.ppeLaneMbps), cHw, !focus || ppeMacs.indexOf(focus) !== -1);
-				drawSvgCurve(svg, rLoc.r, rLoc.cy, rNpu.l, rNpu.cy + 6, M.ibssCnt > 0 ? Math.max(0.5, localMbps) : Math.min(localMbps, M.npuLaneMbps), cWifi, !focus || npuMacs.indexOf(focus) !== -1);
+				if (rNpu) {
+					drawSvgCurve(svg, rLoc.r, rLoc.cy, rNpu.l, rNpu.cy + 6, M.ibssCnt > 0 ? Math.max(0.5, localMbps) : Math.min(localMbps, M.npuLaneMbps), cWifi, !focus || npuMacs.indexOf(focus) !== -1);
+				}
 				drawSvgCurve(svg, rLoc.r, rLoc.cy + 6, rCpu.l, rCpu.cy + 6, Math.min(localMbps, M.cpuMbps), cWarn, !focus || cpuMacs.indexOf(focus) !== -1);
 			}
 		});
@@ -1356,7 +1420,9 @@ function renderTopologySection() {
 				inspDesc.textContent = fc.pathLabel + ' \u00b7 \u2193 ' + fmtRate(fc.downMbps) + ' / \u2191 ' + fmtRate(fc.upMbps) + ' \u00b7 BND ' + fc.bndCnt;
 			} else {
 				inspTitle.textContent = _('Client Traffic Path');
-				inspDesc.textContent = _('Click any client to highlight its forwarding lane across PPE, Wi-Fi WED/NPU, or CPU.');
+				inspDesc.textContent = hasWifi
+					? _('Click any client to highlight its forwarding lane across PPE, Wi-Fi WED/NPU, or CPU.')
+					: _('Click any client to highlight its forwarding lane across PPE or CPU.');
 			}
 		}
 		return;
@@ -1389,6 +1455,11 @@ function renderTopologySection() {
 		].filter(Boolean));
 	}
 
+	var npuLine1 = hasWifi
+		? fmtRate(M.wifiTotalMbps)
+		: ((st.npu_clock ? (st.npu_clock / 1e6).toFixed(0) + ' MHz' : '-') + ' \u00b7 ' + (st.npu_loaded ? _('Active') : _('Not Active')));
+	var npuLine2 = hasWifi ? ('P7 IQ ' + M.p7.iq + ' / OQ ' + M.p7.oq) : (st.npu_device || 'QDMA + PPE');
+
 	var socStage = E('div', { 'class': 'anpu-topo-stage' }, [
 		socSvg,
 		E('div', { 'class': 'anpu-topo-col anpu-topo-col-l-soc' }, activeGdms.map(function(m) {
@@ -1401,7 +1472,7 @@ function renderTopologySection() {
 		E('div', { 'class': 'anpu-topo-col anpu-topo-col-c' }, [
 			socNode('ppe', _('PPE Engines'), 'P4+P8', fmtRate(M.hwMbps) + ' (' + M.offloadPct.toFixed(1) + '%)', _('Bound') + ' ' + (st.offload_bound || 0) + ' / ' + _('Total') + ' ' + (st.offload_total || 0), 'border-left:3px solid ' + cHw),
 			socNode('pse', 'PSE + QDMA0', M.q0 && M.q0.wred ? _('WRED On') : 'PSE', 'PSE ' + M.psePct.toFixed(1) + '%', M.q0 ? ('Q0 ' + M.q0.free + '/' + M.q0.total) : (_('Free') + ' ' + M.pseFree), 'border-left:3px solid #0284c7'),
-			socNode('npu', 'RISC-V NPU', (st.npu_cores || 0) + 'x', fmtRate(M.wifiTotalMbps), 'P7 IQ ' + M.p7.iq + ' / OQ ' + M.p7.oq, 'border-left:3px solid ' + cWifi)
+			socNode('npu', 'RISC-V NPU', (st.npu_cores || 0) + 'x', npuLine1, npuLine2, 'border-left:3px solid ' + (hasWifi ? cWifi : 'var(--anpu-pri)'))
 		]),
 		E('div', { 'class': 'anpu-topo-col anpu-topo-col-r' }, [
 			socNode('cdm1', 'CDM1', 'P0', _('HW Offload: %s%%').format(M.offloadPct.toFixed(1)), _('CPU: %s').format(fmtK((fe.cdm1 || {}).rx_cpu)) + ' / ' + _('HWF: %s').format(fmtK((fe.cdm1 || {}).rx_hwf))),
@@ -1418,7 +1489,7 @@ function renderTopologySection() {
 		socNode('ppe', _('PPE Engines'), 'P4+P8', fmtRate(M.hwMbps) + ' (' + M.offloadPct.toFixed(1) + '%)', _('Bound') + ' ' + (st.offload_bound || 0), 'border-left:3px solid ' + cHw),
 		E('div', { 'style': 'display:grid;grid-template-columns:1fr 1fr;gap:6px' }, [
 			socNode('pse', 'PSE/QDMA0', M.psePct.toFixed(1) + '%', M.q0 ? ('Q0 ' + M.q0.free + '/' + M.q0.total) : '-', ''),
-			socNode('npu', 'NPU', 'P7 IQ ' + M.p7.iq, fmtRate(M.wifiTotalMbps), '')
+			socNode('npu', 'NPU', hasWifi ? ('P7 IQ ' + M.p7.iq) : ((st.npu_cores || 0) + 'x'), npuLine1, '')
 		]),
 		socNode('cpu', 'Cortex-A53 / CDM', M.sirqPct.toFixed(1) + '%', fmtRate(M.cpuMbps), (st.cpu_temp ? st.cpu_temp + ' \u00b0C' : ''), 'border-left:3px solid ' + cWarn)
 	]);
@@ -1758,9 +1829,9 @@ function updateAllDom() {
 	if (elFreqMin) elFreqMin.textContent = fmtFreq(st.cpu_min_freq);
 	if (elFreqMax) elFreqMax.textContent = fmtFreq(fs.max);
 
-	var gs = document.getElementById('anpu-gov-sel'); if (gs && !gs.matches(':focus')) gs.value = st.cpu_governor || '';
-	var mn = document.getElementById('anpu-minfreq-sel'); if (mn && !mn.matches(':focus')) mn.value = String(st.cpu_min_freq || 0);
-	var mx = document.getElementById('anpu-maxfreq-sel'); if (mx && !mx.matches(':focus')) mx.value = String(st.cpu_max_freq || 0);
+	var gs = document.getElementById('anpu-gov-sel'); if (gs && !gs.disabled && !gs.matches(':focus')) gs.value = st.cpu_governor || '';
+	var mn = document.getElementById('anpu-minfreq-sel'); if (mn && !mn.disabled && !mn.matches(':focus')) mn.value = String(st.cpu_min_freq || 0);
+	var mx = document.getElementById('anpu-maxfreq-sel'); if (mx && !mx.disabled && !mx.matches(':focus')) mx.value = String(st.cpu_max_freq || 0);
 
 	var elNpuBadge = document.getElementById('anpu-npu-badge');
 	if (elNpuBadge) {
@@ -1773,12 +1844,26 @@ function updateAllDom() {
 	if (elNpuFw) elNpuFw.textContent = st.npu_version || _('N/A');
 	var elNpuMem = document.getElementById('anpu-npu-mem');
 	if (elNpuMem) elNpuMem.textContent = formatMemSummary(st);
+	var hasWifi = !!M.hasWifi;
+	var activeGdmMeta = (Array.isArray(fe.gdm_meta) ? fe.gdm_meta : []).filter(function(m) {
+		var gr = M.gdmRates[m.id] || {};
+		return m.enabled || gr.tx > 0 || gr.rx > 0;
+	});
+
+	var elNpuRow4Lbl = document.getElementById('anpu-npu-row4-lbl');
 	var elNpuIbss = document.getElementById('anpu-npu-ibss');
 	if (elNpuIbss) {
-		if (st.intra_bss) {
-			elNpuIbss.textContent = (st.intra_bss.enabled ? _('Active') : _('Off')) + ' \u00b7 ' + _('Installed: %d').format(st.intra_bss.installed || 0) + ' \u00b7 UDP ' + (st.intra_bss.udp_count || 0) + '/' + (st.intra_bss.udp_limit || 256);
+		if (hasWifi) {
+			if (elNpuRow4Lbl) elNpuRow4Lbl.textContent = _('Intra-BSS Wi-Fi Offload');
+			if (st.intra_bss) {
+				elNpuIbss.textContent = (st.intra_bss.enabled ? _('Active') : _('Off')) + ' \u00b7 ' + _('Installed: %d').format(st.intra_bss.installed || 0) + ' \u00b7 UDP ' + (st.intra_bss.udp_count || 0) + '/' + (st.intra_bss.udp_limit || 256);
+			} else {
+				elNpuIbss.textContent = _('N/A');
+			}
 		} else {
-			elNpuIbss.textContent = _('N/A');
+			if (elNpuRow4Lbl) elNpuRow4Lbl.textContent = _('Hardware Interfaces');
+			var portLabels = activeGdmMeta.map(function(m) { return m.label || ('GDM' + m.id); }).filter(Boolean);
+			elNpuIbss.textContent = portLabels.length ? portLabels.join(' \u00b7 ') : _('N/A');
 		}
 	}
 	var elNpuSoc = document.getElementById('anpu-npu-soc');
@@ -1814,13 +1899,21 @@ function updateAllDom() {
 	var elV4 = document.getElementById('anpu-kpi-v4'), elV6 = document.getElementById('anpu-kpi-v6'), elIb = document.getElementById('anpu-kpi-ib');
 	if (elV4) elV4.textContent = 'v4:' + M.v4Cnt;
 	if (elV6) elV6.textContent = 'v6:' + M.v6Cnt;
-	if (elIb) elIb.textContent = 'BSS:' + M.ibssCnt;
+	if (elIb) {
+		elIb.style.display = hasWifi ? '' : 'none';
+		elIb.textContent = 'BSS:' + M.ibssCnt;
+	}
 
 	var elPse = document.getElementById('anpu-kpi-pse'), elP7 = document.getElementById('anpu-kpi-p7');
 	if (elPse) elPse.textContent = M.psePct.toFixed(1) + '%';
 	if (elP7) {
-		elP7.textContent = 'P7 IQ ' + M.p7.iq + (M.p7.stalled ? ' ' + _('STALL') : '');
-		elP7.style.color = M.p7.stalled ? 'var(--anpu-err)' : '';
+		if (hasWifi) {
+			elP7.textContent = 'P7 IQ ' + M.p7.iq + (M.p7.stalled ? ' ' + _('STALL') : '');
+			elP7.style.color = M.p7.stalled ? 'var(--anpu-err)' : '';
+		} else {
+			elP7.textContent = M.q0 ? ('Q0 ' + M.q0Pct.toFixed(1) + '%') : ('PSE ' + M.pseUsed);
+			elP7.style.color = '';
+		}
 	}
 	var elWred = document.getElementById('anpu-kpi-wred');
 	if (elWred && M.q0) {
@@ -1854,47 +1947,100 @@ function updateAllDom() {
 	renderTopologySection();
 	drawTrendChart();
 
-	// 4. CDM4 / WDMA (with 2.4G / 5G band sub-cards)
+	// 4. Right-hand Hardware Panel:
+	//    - Wi-Fi boards: CDM4 / WDMA (P7 Wi-Fi DMA) + 2.4G / 5G radio health sub-cards
+	//    - Wired-only boards: Active Hardware GDM Ports (Switch / PON / 2.5G) live rates & health
+	var elSideTitle = document.getElementById('anpu-side-title');
+	var elSideTag = document.getElementById('anpu-side-tag');
 	var elC4Chip = document.getElementById('anpu-cdm4-chip');
-	if (elC4Chip) {
-		elC4Chip.textContent = M.p7.stalled ? _('STALL') : _('OK');
-		elC4Chip.className = 'anpu-badge ' + (M.p7.stalled ? 'anpu-badge-err' : 'anpu-badge-ok');
-	}
 	var elC4Q = document.getElementById('anpu-cdm4-q');
-	if (elC4Q) elC4Q.textContent = 'IQ ' + M.p7.iq + '   OQ ' + M.p7.oq;
 	var elC4R = document.getElementById('anpu-cdm4-rate');
-	if (elC4R) elC4R.textContent = fmtRate(M.wifiTotalMbps);
-
 	var bandsEl = document.getElementById('anpu-wifi-bands');
-	if (bandsEl) {
-		clearNode(bandsEl);
-		if (M.wifiBands.length > 0) {
-			bandsEl.style.display = 'grid';
-			M.wifiBands.forEach(function(b) {
-				var hText = _('Good'), hCol = 'var(--anpu-ok)';
-				if (!b.clients) { hText = _('No clients'); hCol = 'var(--anpu-muted)'; }
-				else if (b.liveRetryPct === null) { hText = _('Idle'); hCol = 'var(--anpu-muted)'; }
-				else if (b.liveRetryPct > 50) { hText = _('Poor'); hCol = 'var(--anpu-err)'; }
-				else if (b.liveRetryPct > 20) { hText = _('Fair'); hCol = 'var(--anpu-warn)'; }
-				var metaParts = [];
-				if (b.channel > 0) metaParts.push('ch' + b.channel);
-				if (b.width > 0) metaParts.push(b.width + ' MHz');
-				if (b.txpower > 0) metaParts.push(b.txpower + ' dBm');
-				bandsEl.appendChild(E('div', { 'class': 'anpu-band-card' }, [
-					E('strong', { 'style': 'font-size:12.5px' }, b.band),
-					E('div', { 'class': 'anpu-mono anpu-muted', 'style': 'font-size:11.5px' }, metaParts.join(' \u00b7 ') || b.iface),
-					E('div', { 'style': 'display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11.5px;margin-top:2px' }, [
-						E('span', { 'style': 'display:inline-flex;align-items:center;gap:4px;font-weight:600;color:' + hCol }, [
-							E('span', { 'class': 'anpu-dot', 'style': 'background:' + hCol }),
-							hText
-						]),
-						E('span', { 'class': 'anpu-muted' }, _('%d clients').format(b.clients || 0)),
-						E('span', { 'class': 'anpu-mono anpu-muted' }, b.liveRetryPct !== null ? (b.liveRetryPct.toFixed(1) + '%') : '-')
-					])
-				]));
-			});
-		} else {
-			bandsEl.style.display = 'none';
+
+	if (hasWifi) {
+		if (elSideTitle) elSideTitle.textContent = 'CDM4 / WDMA';
+		if (elSideTag) elSideTag.textContent = 'P7 Wi-Fi DMA';
+		if (elC4Chip) {
+			elC4Chip.textContent = M.p7.stalled ? _('STALL') : _('OK');
+			elC4Chip.className = 'anpu-badge ' + (M.p7.stalled ? 'anpu-badge-err' : 'anpu-badge-ok');
+		}
+		if (elC4Q) elC4Q.textContent = 'IQ ' + M.p7.iq + '   OQ ' + M.p7.oq;
+		if (elC4R) {
+			elC4R.textContent = fmtRate(M.wifiTotalMbps);
+			elC4R.style.color = 'var(--anpu-wifi)';
+		}
+		if (bandsEl) {
+			clearNode(bandsEl);
+			bandsEl.style.gridTemplateColumns = '';
+			if (M.wifiBands.length > 0) {
+				bandsEl.style.display = 'grid';
+				M.wifiBands.forEach(function(b) {
+					var hText = _('Good'), hCol = 'var(--anpu-ok)';
+					if (!b.clients) { hText = _('No clients'); hCol = 'var(--anpu-muted)'; }
+					else if (b.liveRetryPct === null) { hText = _('Idle'); hCol = 'var(--anpu-muted)'; }
+					else if (b.liveRetryPct > 50) { hText = _('Poor'); hCol = 'var(--anpu-err)'; }
+					else if (b.liveRetryPct > 20) { hText = _('Fair'); hCol = 'var(--anpu-warn)'; }
+					var metaParts = [];
+					if (b.channel > 0) metaParts.push('ch' + b.channel);
+					if (b.width > 0) metaParts.push(b.width + ' MHz');
+					if (b.txpower > 0) metaParts.push(b.txpower + ' dBm');
+					bandsEl.appendChild(E('div', { 'class': 'anpu-band-card' }, [
+						E('strong', { 'style': 'font-size:12.5px' }, b.band),
+						E('div', { 'class': 'anpu-mono anpu-muted', 'style': 'font-size:11.5px' }, metaParts.join(' \u00b7 ') || b.iface),
+						E('div', { 'style': 'display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11.5px;margin-top:2px' }, [
+							E('span', { 'style': 'display:inline-flex;align-items:center;gap:4px;font-weight:600;color:' + hCol }, [
+								E('span', { 'class': 'anpu-dot', 'style': 'background:' + hCol }),
+								hText
+							]),
+							E('span', { 'class': 'anpu-muted' }, _('%d clients').format(b.clients || 0)),
+							E('span', { 'class': 'anpu-mono anpu-muted' }, b.liveRetryPct !== null ? (b.liveRetryPct.toFixed(1) + '%') : '-')
+						])
+					]));
+				});
+			} else {
+				bandsEl.style.display = 'none';
+			}
+		}
+	} else {
+		var gdmDropSum = 0;
+		activeGdmMeta.forEach(function(m) { gdmDropSum += ((M.gdmRates[m.id] || {}).drop || 0); });
+		if (elSideTitle) elSideTitle.textContent = _('Hardware Ports');
+		if (elSideTag) elSideTag.textContent = 'GDM · 64-bit MIB';
+		if (elC4Chip) {
+			elC4Chip.textContent = gdmDropSum > 0 ? _('Drops: %s').format(fmtK(gdmDropSum)) : _('%d active').format(activeGdmMeta.length);
+			elC4Chip.className = 'anpu-badge ' + (gdmDropSum > 0 ? 'anpu-badge-err' : 'anpu-badge-ok');
+		}
+		if (elC4Q) elC4Q.textContent = '\u2193 ' + fmtRate(M.wanDownMbps) + ' / \u2191 ' + fmtRate(M.wanUpMbps);
+		if (elC4R) {
+			elC4R.textContent = M.totalPpsK.toFixed(1) + ' Kpps';
+			elC4R.style.color = 'var(--anpu-ok)';
+		}
+		if (bandsEl) {
+			clearNode(bandsEl);
+			bandsEl.style.gridTemplateColumns = '1fr';
+			if (activeGdmMeta.length > 0) {
+				bandsEl.style.display = 'grid';
+				activeGdmMeta.forEach(function(m) {
+					var gr = M.gdmRates[m.id] || {};
+					var totM = (gr.txMbps || 0) + (gr.rxMbps || 0);
+					var hasDrop = (gr.drop || 0) > 0;
+					var dotCol = hasDrop ? 'var(--anpu-err)' : (totM > 0.05 ? 'var(--anpu-ok)' : 'var(--anpu-muted)');
+					var rateTxt = totM > 0.01 ? ('\u2193 ' + fmtRate(gr.rxMbps) + ' / \u2191 ' + fmtRate(gr.txMbps)) : _('Idle');
+					bandsEl.appendChild(E('div', { 'class': 'anpu-band-card', 'style': 'padding:7px 10px' }, [
+						E('div', { 'style': 'display:flex;align-items:center;justify-content:space-between;gap:8px' }, [
+							E('span', { 'style': 'display:inline-flex;align-items:center;gap:6px;min-width:0' }, [
+								E('span', { 'class': 'anpu-dot', 'style': 'background:' + dotCol }),
+								E('strong', { 'style': 'font-size:12px;white-space:nowrap' }, 'GDM' + m.id),
+								E('span', { 'class': 'anpu-mono anpu-muted', 'style': 'font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap', 'title': m.label || '' }, m.label || '')
+							]),
+							E('span', { 'class': 'anpu-mono anpu-nowrap', 'style': 'font-size:11.5px;font-weight:600;color:' + (hasDrop ? 'var(--anpu-err)' : (totM > 0.05 ? 'var(--anpu-fg)' : 'var(--anpu-muted)')) },
+								hasDrop ? _('Drop %s').format(fmtK(gr.drop)) : rateTxt)
+						])
+					]));
+				});
+			} else {
+				bandsEl.style.display = 'none';
+			}
 		}
 	}
 
@@ -1905,7 +2051,7 @@ function updateAllDom() {
 		var gdm3En = Array.isArray(fe.gdm_meta) && fe.gdm_meta.some(function(m) { return m.id === 3 && m.enabled; });
 		M.psePorts.filter(function(p) {
 			if (p.port === 7) return false;
-			if (p.port === 3) return !!(fe.wed_active || st.wed_active || gdm3En || p.iq > 0 || p.oq > 0);
+			if (p.port === 3) return !!(hasWifi && (fe.wed_active || st.wed_active)) || gdm3En;
 			return true;
 		}).forEach(function(p) {
 			var nm = (p.port === 3 && (fe.wed_active || st.wed_active) && !gdm3En) ? 'WED' : (PSE_PORT_MAP[p.port] || '');
@@ -1922,9 +2068,21 @@ function updateAllDom() {
 	}
 	var mh = document.getElementById('anpu-pse-health');
 	if (mh) {
-		var bad = M.totalDrops > 0 || M.p7.stalled;
+		var bad = M.totalDrops > 0 || (hasWifi && M.p7.stalled);
 		mh.textContent = bad ? _('Congestion / Drops') : _('All Healthy');
 		mh.style.color = bad ? 'var(--anpu-err)' : 'var(--anpu-ok)';
+	}
+
+	// Hide Wi-Fi-only Intra-BSS PPE flow filter on wired-only boards
+	var ibssChip = document.querySelector('.anpu-fchip[data-tf="IBSS"]');
+	if (ibssChip) {
+		ibssChip.style.display = hasWifi ? '' : 'none';
+		if (!hasWifi && _st.typeFilter === 'IBSS') {
+			_st.typeFilter = 'ALL';
+			document.querySelectorAll('.anpu-fchip').forEach(function(b) {
+				b.className = 'anpu-pill anpu-fchip' + (b.getAttribute('data-tf') === 'ALL' ? ' anpu-pill-on' : '');
+			});
+		}
 	}
 
 	// 6. Bottom Per-Client & PPE Flow Views
@@ -1932,11 +2090,16 @@ function updateAllDom() {
 }
 
 function collect() {
-	return Promise.all([
-		L.resolveDefault(callNpuStatus(true), {}),
-		L.resolveDefault(callPpeEntries(), {}),
-		L.resolveDefault(callFrameEngine(), {})
-	]);
+	// Fetch lightweight getStatus first so cpuinfo_cur_freq reflects the true
+	// resting frequency before getFrameEngine/getPpeEntries wake ondemand.
+	return L.resolveDefault(callNpuStatus(true), {}).then(function(st) {
+		return Promise.all([
+			L.resolveDefault(callPpeEntries(), {}),
+			L.resolveDefault(callFrameEngine(), {})
+		]).then(function(rest) {
+			return [st, rest[0], rest[1]];
+		});
+	});
 }
 
 function restartPoll() {
@@ -2056,7 +2219,7 @@ return view.extend({
 						E('li', { 'class': 'anpu-dl-row' }, [E('span', { 'class': 'anpu-muted' }, _('NPU Device')), E('span', { 'id': 'anpu-npu-dev', 'class': 'anpu-mono' }, '-')]),
 						E('li', { 'class': 'anpu-dl-row' }, [E('span', { 'class': 'anpu-muted' }, _('Firmware / Clock / Cores')), E('span', { 'id': 'anpu-npu-fw', 'class': 'anpu-mono anpu-break' }, '-')]),
 						E('li', { 'class': 'anpu-dl-row' }, [E('span', { 'class': 'anpu-muted' }, _('Reserved Memory')), E('span', { 'id': 'anpu-npu-mem', 'class': 'anpu-mono anpu-break' }, '-')]),
-						E('li', { 'class': 'anpu-dl-row' }, [E('span', { 'class': 'anpu-muted' }, _('Intra-BSS Wi-Fi Offload')), E('span', { 'id': 'anpu-npu-ibss', 'class': 'anpu-mono' }, '-')]),
+						E('li', { 'class': 'anpu-dl-row' }, [E('span', { 'id': 'anpu-npu-row4-lbl', 'class': 'anpu-muted' }, _('Intra-BSS Wi-Fi Offload')), E('span', { 'id': 'anpu-npu-ibss', 'class': 'anpu-mono anpu-break' }, '-')]),
 						E('li', { 'class': 'anpu-dl-row' }, [E('span', { 'class': 'anpu-muted' }, _('SoC') + ' / ' + _('CPU Temperature')), E('span', { 'id': 'anpu-npu-soc', 'class': 'anpu-mono' }, '-')])
 					])
 				])
@@ -2216,14 +2379,14 @@ return view.extend({
 				]),
 
 				E('div', { 'style': 'display:flex;flex-direction:column;gap:12px;min-width:0' }, [
-					// CDM4 / WDMA + 2.4G / 5G Sub-cards
+					// CDM4 / WDMA + 2.4G / 5G Sub-cards (or Hardware GDM Ports on wired-only boards)
 					E('div', { 'class': 'anpu-card' }, [
 						E('div', { 'style': 'display:flex;align-items:center;justify-content:space-between;gap:8px' }, [
 							E('div', { 'style': 'display:flex;align-items:center;gap:8px' }, [
-								E('span', { 'class': 'anpu-card-title' }, 'CDM4 / WDMA'),
+								E('span', { 'id': 'anpu-side-title', 'class': 'anpu-card-title' }, 'CDM4 / WDMA'),
 								E('span', { 'id': 'anpu-cdm4-chip', 'class': 'anpu-badge anpu-badge-ok' }, _('OK'))
 							]),
-							E('span', { 'class': 'anpu-mono anpu-muted', 'style': 'font-size:11.5px' }, 'P7 Wi-Fi DMA')
+							E('span', { 'id': 'anpu-side-tag', 'class': 'anpu-mono anpu-muted', 'style': 'font-size:11.5px' }, 'P7 Wi-Fi DMA')
 						]),
 						E('div', { 'style': 'display:flex;justify-content:space-between;font-size:12px', 'class': 'anpu-mono anpu-muted' }, [
 							E('span', { 'id': 'anpu-cdm4-q' }, 'IQ 0   OQ 0'),
