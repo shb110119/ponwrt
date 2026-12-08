@@ -1198,15 +1198,20 @@ get_ppe_entries() {
 	fi
 
 	# Single-pass neighbor + bridge FDB + DHCP lease discovery, strictly
-	# excluding the WAN interface (and its underlying physical netdev) so
-	# upstream gateways never leak into LAN data.
-	local wan_if="" wan_phys="" neigh_tmp="" v6_neigh="{}" clients_meta="{}"
+	# excluding the WAN interface (and its underlying physical netdev + non-LAN
+	# VLAN subinterfaces) so upstream gateways never leak into LAN data.
+	local wan_if="" wan_phys="" br_ports_tmp="" neigh_tmp="" v6_neigh="{}" clients_meta="{}" b_if
 	if [ -z "$ROOT" ]; then
 		[ -r /proc/net/route ] && wan_if=$(awk '$2 == "00000000" && $1 != "lo" && $1 != "br-lan" { print $1; exit }' /proc/net/route 2>/dev/null)
 		[ -z "$wan_if" ] && command -v uci > /dev/null 2>&1 && wan_if=$(uci -q get network.wan.device 2>/dev/null)
 		[ "$wan_if" = "br-lan" ] && wan_if=""
 		resolve_wan_phys "$wan_if"
 		wan_phys="$WAN_PHYS_IFACE"
+		for b_if in /sys/class/net/br-lan/brif/*; do
+			[ -e "$b_if" ] || continue
+			br_ports_tmp="${br_ports_tmp}${b_if##*/}
+"
+		done
 		command -v ip > /dev/null 2>&1 && neigh_tmp=$(ip neigh show 2>/dev/null)
 	elif command -v ip > /dev/null 2>&1; then
 		neigh_tmp=$(ip -6 neigh show 2>/dev/null)
@@ -1214,8 +1219,19 @@ get_ppe_entries() {
 
 	# Build IPv6 neighbor map (<ipv6> -> <mac>) for smac_id=15 & IPv6 client resolution.
 	if [ -n "$neigh_tmp" ]; then
-		v6_neigh=$(printf '%s\n' "$neigh_tmp" | awk -v wan_if="$wan_if" -v wan_phys="$wan_phys" '
-		BEGIN { printf "{"; first = 1 }
+		v6_neigh=$(printf '%s\n' "$neigh_tmp" | awk -v wan_if="$wan_if" -v wan_phys="$wan_phys" -v br_ports="$br_ports_tmp" '
+		function is_wan_dev(d) {
+			if (d == "") return 0
+			if (wan_if != "" && d == wan_if) return 1
+			if (wan_phys != "" && d == wan_phys) return 1
+			if (wan_phys != "" && index(d, wan_phys ".") == 1 && !(d in brp)) return 1
+			return 0
+		}
+		BEGIN {
+			n = split(br_ports, bl, "\n")
+			for (i = 1; i <= n; i++) if (bl[i] != "") brp[bl[i]] = 1
+			printf "{"; first = 1
+		}
 		{
 			ip = $1; mac = ""; dev = ""; st = $NF
 			if (st == "FAILED" || st == "INCOMPLETE") next
@@ -1223,7 +1239,7 @@ get_ppe_entries() {
 				if ($i == "lladdr") mac = tolower($(i+1))
 				else if ($i == "dev") dev = $(i+1)
 			}
-			if ((wan_if != "" && dev == wan_if) || (wan_phys != "" && dev == wan_phys)) next
+			if (is_wan_dev(dev)) next
 			if (ip ~ /:/ && mac ~ /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/ && !(ip in seen)) {
 				seen[ip] = 1
 				if (!first) printf ","
@@ -1254,9 +1270,18 @@ get_ppe_entries() {
 "
 			fi
 		done
-		clients_meta=$(awk -v wan_if="$wan_if" -v wan_phys="$wan_phys" -v leases="$leases_tmp" -v neigh="$neigh_tmp" -v fdb="$fdb_tmp" -v speeds="$speeds_tmp" '
+		clients_meta=$(awk -v wan_if="$wan_if" -v wan_phys="$wan_phys" -v br_ports="$br_ports_tmp" -v leases="$leases_tmp" -v neigh="$neigh_tmp" -v fdb="$fdb_tmp" -v speeds="$speeds_tmp" '
 		function esc(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); return s }
+		function is_wan_dev(d) {
+			if (d == "") return 0
+			if (wan_if != "" && d == wan_if) return 1
+			if (wan_phys != "" && d == wan_phys) return 1
+			if (wan_phys != "" && index(d, wan_phys ".") == 1 && !(d in brp)) return 1
+			return 0
+		}
 		BEGIN {
+			n = split(br_ports, bl, "\n")
+			for (i = 1; i <= n; i++) if (bl[i] != "") brp[bl[i]] = 1
 			n = split(speeds, sl, "\n")
 			for (i = 1; i <= n; i++) { if (split(sl[i], a, " ") == 2) spd[a[1]] = a[2] + 0 }
 			n = split(leases, ll, "\n")
@@ -1277,7 +1302,7 @@ get_ppe_entries() {
 					if (a[j] == "lladdr") mac = tolower(a[j+1])
 					else if (a[j] == "dev") dev = a[j+1]
 				}
-				if ((wan_if != "" && dev == wan_if) || (wan_phys != "" && dev == wan_phys)) { if (mac != "") wan_mac[mac] = 1; continue }
+				if (is_wan_dev(dev)) { if (mac != "") wan_mac[mac] = 1; continue }
 				if (mac ~ /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/) {
 					seen[mac] = 1
 					if (!(mac in ip4) && ip ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) ip4[mac] = ip
@@ -1293,7 +1318,7 @@ get_ppe_entries() {
 				mac = tolower(a[1]); dev = ""
 				if (mac !~ /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/) continue
 				for (j = 2; j < nf; j++) { if (a[j] == "dev") { dev = a[j+1]; break } }
-				if ((wan_if != "" && dev == wan_if) || (wan_phys != "" && dev == wan_phys)) continue
+				if (is_wan_dev(dev)) continue
 				if (dev != "" && dev != "br-lan") { seen[mac] = 1; port[mac] = dev; online[mac] = 1 }
 			}
 			printf "{"
@@ -1779,7 +1804,7 @@ get_frame_engine() {
 	read_netdev_bytes "br-lan"
 	local br_lan_json="{\"rx_bytes\":${NET_RX_B},\"tx_bytes\":${NET_TX_B}}"
 
-	local lan_ports_json="" lp wifi_sw_rx=0 wifi_sw_tx=0
+	local lan_ports_json="" lan_ports_seen=" " lan_phys_cand=" " lp phys_lp wifi_sw_rx=0 wifi_sw_tx=0
 	for lp in "${ROOT}"/sys/class/net/br-lan/brif/*; do
 		[ -e "$lp" ] || continue
 		lp=${lp##*/}
@@ -1795,6 +1820,34 @@ get_frame_engine() {
 		esac
 		[ -n "$lan_ports_json" ] && lan_ports_json="${lan_ports_json},"
 		lan_ports_json="${lan_ports_json}\"${lp}\":{\"rx_bytes\":${NET_RX_B},\"tx_bytes\":${NET_TX_B}}"
+		lan_ports_seen="${lan_ports_seen}${lp} "
+		case "$lp" in
+			*.*)
+				phys_lp=${lp%%.*}
+				[ -n "$phys_lp" ] && lan_phys_cand="${lan_phys_cand}${phys_lp} "
+				;;
+		esac
+	done
+	# Also collect underlying physical LAN netdevs for 802.1Q VLAN subinterfaces
+	# (e.g. lan1.101 -> lan1) and non-bridged physical LAN ports so PPE hardware
+	# offload traffic that bypasses software VLAN netdevs is still accounted.
+	# Use DSA switch ports instead of the eth0 conduit when DSA ports exist so
+	# conduit traffic (which can include a DSA WAN port) is never double-counted.
+	local g1_lan_cands="$SW_PORTS_RAW"
+	[ -z "$g1_lan_cands" ] && g1_lan_cands="$GDM_IFACES_1"
+	for phys_lp in $lan_phys_cand $g1_lan_cands $GDM_IFACES_4; do
+		[ -n "$phys_lp" ] || continue
+		[ "$phys_lp" = "wed" ] && continue
+		[ "$phys_lp" = "$WAN_IFACE" ] && continue
+		[ -n "$WAN_PHYS_IFACE" ] && [ "$phys_lp" = "$WAN_PHYS_IFACE" ] && continue
+		case "$lan_ports_seen" in
+			*" $phys_lp "*) continue ;;
+		esac
+		[ -d "${ROOT}/sys/class/net/$phys_lp/statistics" ] || continue
+		lan_ports_seen="${lan_ports_seen}${phys_lp} "
+		read_netdev_bytes "$phys_lp"
+		[ -n "$lan_ports_json" ] && lan_ports_json="${lan_ports_json},"
+		lan_ports_json="${lan_ports_json}\"${phys_lp}\":{\"rx_bytes\":${NET_RX_B},\"tx_bytes\":${NET_TX_B},\"parent_phys\":true}"
 	done
 	local wifi_sw_json="{\"rx_bytes\":${wifi_sw_rx},\"tx_bytes\":${wifi_sw_tx}}"
 

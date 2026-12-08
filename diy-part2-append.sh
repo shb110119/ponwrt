@@ -58,6 +58,10 @@ for f in \
   files/usr/share/luci/menu.d/luci-app-traffic.json \
   files/www/luci-static/resources/view/traffic/overview16.js \
   files/www/luci-static/resources/view/status/include/15_pon.js \
+  files/www/luci-static/resources/view/status/include/40_dhcp.js \
+  files/www/luci-static/resources/view/status/include/60_wifi.js \
+  files/www/luci-static/resources/view/network/dhcp.js \
+  files/www/luci-static/resources/view/network/wireless.js \
   files/www/luci-static/resources/view/vnstat2/graphs2.js \
   files/etc/config/vnstat \
   files/etc/uci-defaults/98-vnstat-persist \

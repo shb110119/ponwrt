@@ -408,6 +408,38 @@ fi
 #   补丁本体放在 .github/pond-patches/，与 build-pond.yml（单编 daemon）
 #   共用同一份，避免两边漂移。
 # ---------------------------------------------------------
+#   luci-app-airoha-npu 客户端别名显示补丁
+#
+#   在 rpcd 生成 clients_meta 时，把 /etc/config/dhcp 静态租约的
+#   alias 字段（显示专用、dnsmasq 不读）覆盖进客户端 name，让状态页/
+#   WiFi 已连接列表显示中文别名，且不会因中文 hostname 拖垮 dnsmasq。
+#   补丁本体: .github/airoha-npu-patches/0001-client-alias-display.patch
+#   上游 Enceka 更新插件后可重新对位；已打过则幂等跳过。
+# ---------------------------------------------------------
+ALIAS_PATCH="$PWD/.github/airoha-npu-patches/0001-client-alias-display.patch"
+NPU_RPCD="$PKG_DIR/luci-app-airoha-npu/root/usr/libexec/rpcd/luci.airoha_npu"
+if [ -f "$ALIAS_PATCH" ] && [ -f "$NPU_RPCD" ]; then
+  if grep -q 'aliasname' "$NPU_RPCD"; then
+    echo "✅ NPU 客户端别名补丁已存在，跳过"
+  else
+    echo ">>> 应用 NPU 客户端别名补丁"
+    if patch -p1 --batch --forward -d "$PKG_DIR/luci-app-airoha-npu" < "$ALIAS_PATCH"; then
+      if grep -q 'aliasname' "$NPU_RPCD"; then
+        echo "✅ NPU 客户端别名补丁已应用"
+      else
+        echo "::error::补丁命令成功但未检测到 aliasname，检查 rpcd"
+        exit 1
+      fi
+    else
+      echo "::error::NPU 客户端别名补丁应用失败——上游 rpcd 可能已变动，需 rebase 补丁"
+      exit 1
+    fi
+  fi
+else
+  echo "::warning::未找到别名补丁($ALIAS_PATCH)或 NPU rpcd($NPU_RPCD)，跳过"
+fi
+
+# ---------------------------------------------------------
 PON_VLAN_PATCH="$PWD/.github/pond-patches/0001-oam-ctc-keep-every-OLT-provisioned-VLAN-object-instance.patch"
 PON_FEED_DIR="feeds/pon_userspace"
 PON_CTC_RS="$PON_FEED_DIR/airoha-pon-daemons/src/src/oam/ctc.rs"

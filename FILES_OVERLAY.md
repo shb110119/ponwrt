@@ -20,6 +20,20 @@
 | `usr/bin/vnstat-watch` + `etc/init.d/vnstat-watch` | vnstatd 看门狗：开机等时钟追上库后拉起 vnstat；运行中库停止更新/跑到未来就自动重启 | 之前吃过的亏：overlay 权限位变 644 导致 procd exec 失败，init 里已改用 `/bin/sh` 显式执行 |
 | `usr/bin/fix-luci-upnp.sh` | 同上 UPnP 修复的独立脚本 | 老固件上可手动跑，幂等 |
 
+## 客户端别名（显示层，不改 dnsmasq）
+
+中文 hostname 会被 no-IDN 的 dnsmasq 拒绝、导致 DNS+DHCP 一起挂。别名只活在显示层：数据存在 `/etc/config/dhcp` 的 `config host` → `option alias`（dnsmasq 不读该字段，中文安全）；前端把 alias 覆盖到"主机"列。四处显示 + 一个 rpcd 补丁：
+
+| 路径 | 作用 |
+| --- | --- |
+| `www/.../view/status/include/40_dhcp.js` | DHCP 租约页显示别名（含中文上报名自动转存 alias：纯 ASCII 存 name、含中文存 alias） |
+| `www/.../view/status/include/60_wifi.js` | 状态→网络概览"已连接站点"Host 列显示别名 |
+| `www/.../view/network/dhcp.js` | 静态地址分配表新增"别名"列（留空回退显示 hostname） |
+| `www/.../view/network/wireless.js` | 网络→无线页 assoclist Host 列显示别名 |
+| `.github/airoha-npu-patches/0001-client-alias-display.patch` | NPU 状态页客户端列表：rpcd 生成 clients_meta 时用 alias 覆盖 name（diy-part1.sh 打补丁，幂等） |
+
+配套：插件 `package/custom/luci-app-airoha-npu` 的 status.js/rpcd 已同步到上游 `6bfd3877ba`（VLAN 统计修复）。alias 是显示层字段，**任何情况下都不要写进 `option name` / 系统 hostname**。升级 LuCI 核心或 NPU 插件后，这 4 个 JS 和补丁需重新对位。
+
 ## 几个坑（都踩过了）
 
 - `/var/lib/vnstat` 是 tmpfs，重启即丢。库必须放 `/etc/vnstat`，并且写进 `/etc/sysupgrade.conf`。

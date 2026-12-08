@@ -513,9 +513,19 @@ function processSnapshot(st, ppe, fe) {
 			downM = (deltaU(cur.tx_bytes, pre.tx_bytes) * 8) / (dt * 1e6);
 			upM = (deltaU(cur.rx_bytes, pre.rx_bytes) * 8) / (dt * 1e6);
 		}
-		wiredDownSum += downM;
-		wiredUpSum += upM;
-		lanPortRates[p] = { downMbps: downM, upMbps: upM, totalBytes: (cur.rx_bytes || 0) + (cur.tx_bytes || 0) };
+		lanPortRates[p] = {
+			downMbps: downM, upMbps: upM,
+			totalBytes: (cur.rx_bytes || 0) + (cur.tx_bytes || 0),
+			parentPhys: !!cur.parent_phys
+		};
+	});
+	// Sum physical/non-duplicated LAN ports only (skip VLAN subinterfaces when
+	// their parent physical netdev already accounts for both HW-offloaded and SW bytes).
+	Object.keys(lanPortRates).forEach(function(p) {
+		var dot = p.indexOf('.');
+		if (dot > 0 && lanPortRates[p.slice(0, dot)]) return;
+		wiredDownSum += lanPortRates[p].downMbps;
+		wiredUpSum += lanPortRates[p].upMbps;
 	});
 
 	var wanCur = (fe && fe.wan) || {};
@@ -769,13 +779,25 @@ function processSnapshot(st, ppe, fe) {
 	});
 
 	// Attribute lossless 64-bit wired LAN port hardware speeds to wired clients on that port
-	// when PPE per-flow byte counters are 0 (e.g. MT7916 98K NPU firmware).
+	// when PPE per-flow byte counters are 0 (e.g. MT7916 98K NPU firmware or VLAN subinterfaces
+	// such as lan1.101 where PPE hardware offload bypasses the 802.1Q virtual netdev).
 	var wiredByPort = {};
+	var unmatchedWiredBnd = [];
 	Object.keys(clientMap).forEach(function(mac) {
 		var c = clientMap[mac];
-		if (c.online && !c.band && c.port && lanPortRates[c.port]) {
-			if (!wiredByPort[c.port]) wiredByPort[c.port] = [];
-			wiredByPort[c.port].push(c);
+		if (!c.online || c.band || !c.port) return;
+		var dot = c.port.indexOf('.');
+		var phys = dot > 0 ? c.port.slice(0, dot) : c.port;
+		var key = (dot > 0 && lanPortRates[phys]) ? phys : (lanPortRates[c.port] ? c.port : '');
+		if (key) {
+			if (!wiredByPort[key]) wiredByPort[key] = [];
+			wiredByPort[key].push(c);
+			if (dot > 0 && !lanPortRates[phys] && c.bndCnt > 0 &&
+			    (lanPortRates[key].downMbps + lanPortRates[key].upMbps) < 0.01) {
+				unmatchedWiredBnd.push(c);
+			}
+		} else if (c.bndCnt > 0) {
+			unmatchedWiredBnd.push(c);
 		}
 	});
 	Object.keys(wiredByPort).forEach(function(p) {
@@ -787,15 +809,36 @@ function processSnapshot(st, ppe, fe) {
 		if (pr.downMbps > sumDown + 0.005 || pr.upMbps > sumUp + 0.005) {
 			var remD = Math.max(0, pr.downMbps - sumDown);
 			var remU = Math.max(0, pr.upMbps - sumUp);
-			var weightSum = list.reduce(function(s, c) { return s + Math.max(1, c.bndCnt); }, 0);
-			list.forEach(function(c) {
+			var bndPool = list.filter(function(c) { return c.bndCnt > 0; });
+			var pool = bndPool.length ? bndPool : list;
+			var weightSum = pool.reduce(function(s, c) { return s + Math.max(1, c.bndCnt); }, 0);
+			pool.forEach(function(c) {
 				var w = Math.max(1, c.bndCnt) / weightSum;
 				c.downMbps += remD * w;
 				c.upMbps += remU * w;
-				if (c.totalBytes === 0 && list.length === 1) c.totalBytes = pr.totalBytes;
+				if (c.totalBytes === 0 && pool.length === 1) c.totalBytes = pr.totalBytes;
 			});
 		}
 	});
+	// Fallback for router-on-a-stick or custom-bridge VLAN wired clients whose physical port
+	// is shared with WAN (not present in lan_ports): attribute remaining WAN HW rate to BND clients.
+	if (unmatchedWiredBnd.length > 0 && hwMbps > 0.1) {
+		var attrDown = staDownSum, attrUp = staUpSum;
+		Object.keys(clientMap).forEach(function(mac) {
+			var c = clientMap[mac];
+			if (c.online && !c.band) { attrDown += c.downMbps; attrUp += c.upMbps; }
+		});
+		var fbD = Math.max(0, wanDownMbps - attrDown);
+		var fbU = Math.max(0, wanUpMbps - attrUp);
+		if (fbD > 0.05 || fbU > 0.05) {
+			var fbW = unmatchedWiredBnd.reduce(function(s, c) { return s + Math.max(1, c.bndCnt); }, 0);
+			unmatchedWiredBnd.forEach(function(c) {
+				var w = Math.max(1, c.bndCnt) / fbW;
+				c.downMbps += fbD * w;
+				c.upMbps += fbU * w;
+			});
+		}
+	}
 
 	// Attribute NPU 98K RX offloaded Wi-Fi upload residuals using global byte
 	// conservation across the forwarding plane WITHOUT smearing across idle
