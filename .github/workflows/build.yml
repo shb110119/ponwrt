@@ -786,12 +786,34 @@ jobs:
           echo "FIRMWARE=$PWD" >> "$GITHUB_ENV"
           echo "status=success" >> "$GITHUB_OUTPUT"
 
-      - name: Upload firmware directory
+      # 21b. 分文件上传：页面上每个固件独立成行，可单独下载，不必下载整包再解压
+      - name: Upload sysupgrade firmware
         uses: actions/upload-artifact@v5
         if: steps.organize.outputs.status == 'success'
         with:
-          name: OpenWrt_firmware_${{ env.DEVICE_NAME }}${{ env.FILE_DATE }}
-          path: ${{ env.FIRMWARE }}
+          name: sysupgrade_${{ env.DEVICE_NAME }}${{ env.FILE_DATE }}
+          path: ${{ env.FIRMWARE }}/*-squashfs-sysupgrade_*.itb
+          if-no-files-found: warn
+
+      - name: Upload recovery firmware
+        uses: actions/upload-artifact@v5
+        if: steps.organize.outputs.status == 'success'
+        with:
+          name: recovery_${{ env.DEVICE_NAME }}${{ env.FILE_DATE }}
+          path: ${{ env.FIRMWARE }}/*-initramfs-recovery_*.itb
+          if-no-files-found: warn
+
+      - name: Upload build info
+        uses: actions/upload-artifact@v5
+        if: steps.organize.outputs.status == 'success'
+        with:
+          name: buildinfo_${{ env.DEVICE_NAME }}${{ env.FILE_DATE }}
+          path: |
+            ${{ env.FIRMWARE }}/*.manifest
+            ${{ env.FIRMWARE }}/*.buildinfo
+            ${{ env.FIRMWARE }}/sha256sums
+            ${{ env.FIRMWARE }}/profiles.json
+          if-no-files-found: warn
 
       # =========================================================
       # 22. 生成 Release 说明
