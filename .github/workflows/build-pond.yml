@@ -2,7 +2,7 @@ name: Build airoha-pond (static aarch64)
 
 # 只编译 airoha-pon-daemons 里的 airoha-pond，产出静态 aarch64 musl 二进制，
 # 用于单文件替换测试（scp 到 /usr/sbin/airoha-pond），不需要整机刷固件。
-# 补丁放在 .github/pond-patches/*.patch，按文件名顺序 patch -p1 应用。
+# CTC VLAN 累积补丁已于 2026-12-19 被上游合并（PR#14 b2ca335），直接用官方源码。
 
 on:
   workflow_dispatch:
@@ -27,12 +27,6 @@ jobs:
   build:
     runs-on: ${{ inputs.runner }}
     steps:
-      - name: Checkout patch set
-        uses: actions/checkout@v4
-        with:
-          sparse-checkout: .github/pond-patches
-          fetch-depth: 1
-
       - name: Fetch daemon source
         run: |
           set -e
@@ -42,16 +36,6 @@ jobs:
           echo "== source layout"
           ls src/airoha-pon-daemons/src
           grep -n '^version' src/airoha-pon-daemons/src/Cargo.toml
-
-      - name: Apply patches
-        run: |
-          set -e
-          cd src
-          shopt -s nullglob
-          for p in "$GITHUB_WORKSPACE"/.github/pond-patches/*.patch; do
-            echo "== applying $(basename "$p")"
-            patch -p1 --batch --forward < "$p"
-          done
 
       - name: Install cross toolchain (zig)
         run: |
