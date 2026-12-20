@@ -2,4 +2,5 @@
 # Enable the boot-time re-apply hook on first install. The script is a no-op
 # when /etc/config/cpufreq has no governor or limits, so enabling it is safe.
 [ -x /etc/init.d/airoha-npu ] && /etc/init.d/airoha-npu enable
+[ -x /etc/init.d/airoha-qdma ] && /etc/init.d/airoha-qdma enable
 exit 0

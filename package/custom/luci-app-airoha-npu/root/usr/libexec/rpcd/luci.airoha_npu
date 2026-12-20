@@ -323,7 +323,7 @@ read_iomem_regions() {
 dt_read_u32() {
 	[ -f "$1" ] || { echo ""; return; }
 	local hex
-	hex=$(hexdump -v -n 4 -e '4/1 "%02x"' "$1" 2>/dev/null)
+	hex=$(hexdump -v -s "${2:-0}" -n 4 -e '4/1 "%02x"' "$1" 2>/dev/null)
 	[ -n "$hex" ] && printf '%d\n' "0x$hex" || echo ""
 }
 
@@ -1181,10 +1181,11 @@ get_status() {
 		to_uint "$pll_freq"; pll_freq=$_U
 	fi
 
-	printf '{"board_model":"%s","has_wifi":%s,"wed_active":%s,"npu_mt7916_rx":%s,"npu_version":"%s","npu_loaded":%s,"npu_device":"%s","npu_clock":%d,"npu_cores":%d,"offload_bound":%d,"offload_total":%d,"memory_regions":%s,"qdma_regions":%s,"qdma_pool_profile":"%s","intra_bss":%s,"smac_map":%s,"cpu_cur_freq":%d,"cpu_hw_freq":%d,"cpu_governor":"%s","cpu_avail_governors":"%s","cpu_min_freq":%d,"cpu_max_freq":%d,"cpu_avail_freqs":"%s","cpu_count":%d,"pll_freq_mhz":%d,"soc":"%s","oc_min_mhz":%d,"oc_max_mhz":%d,"cpu_temp":%d}' \
+	qdma_pool_status
+	printf '{"board_model":"%s","has_wifi":%s,"wed_active":%s,"npu_mt7916_rx":%s,"npu_version":"%s","npu_loaded":%s,"npu_device":"%s","npu_clock":%d,"npu_cores":%d,"offload_bound":%d,"offload_total":%d,"memory_regions":%s,"qdma_regions":%s,"qdma_pool_profile":"%s","qdma_pool_configurable":%s,"qdma_pool_desc":%d,"qdma_pool_saved":%d,"qdma_pool_default":%d,"mem_total_mib":%d,"cma_total_mib":%d,"cma_free_mib":%d,"intra_bss":%s,"smac_map":%s,"cpu_cur_freq":%d,"cpu_hw_freq":%d,"cpu_governor":"%s","cpu_avail_governors":"%s","cpu_min_freq":%d,"cpu_max_freq":%d,"cpu_avail_freqs":"%s","cpu_count":%d,"pll_freq_mhz":%d,"soc":"%s","oc_min_mhz":%d,"oc_max_mhz":%d,"cpu_temp":%d}' \
 		"$C_BOARD_MODEL_E" "${C_HAS_WIFI:-false}" "$C_WED_ACTIVE" "$C_NPU_MT7916_RX" \
 		"$C_NPU_VER_E" "$C_NPU_LOADED" "$C_NPU_DEVICE_E" "$C_NPU_CLOCK" "$C_NPU_CORES" "$offload_bound" "$offload_total" "$C_REGIONS" \
-		"$C_QDMA_REGIONS" "$C_QDMA_POOL_PROFILE_E" "$intra_json" "$C_SMAC_MAP_JSON" \
+		"$C_QDMA_REGIONS" "$(json_escape "$qdma_pool_profile")" "$qdma_pool_configurable" "$qdma_pool_active" "$qdma_pool_saved" "$qdma_pool_default" "${mem_total_mib:-0}" "$qdma_cma_total" "$qdma_cma_free" "$intra_json" "$C_SMAC_MAP_JSON" \
 		"$cpu_cur_freq" "$cpu_hw_freq" "${cpu_governor:-unknown}" "$cpu_avail_governors" "$cpu_min_freq" "$cpu_max_freq" "$cpu_avail_freqs" "$C_CPU_COUNT" "$pll_freq" "${soc:-unknown}" \
 		"$AIROHA_OC_MIN_MHZ" "$AIROHA_OC_MAX_MHZ" "$cpu_temp"
 }
@@ -1936,9 +1937,76 @@ get_frame_engine() {
 		"$qdma0_json" "$CPU_STAT_JSON" "$WAN_JSON" "$br_lan_json" "$wifi_sw_json" "$lan_ports_json" "$WIFI_BANDS_JSON" "$WIFI_STATIONS_JSON"
 }
 
+qdma_desc_path="${ROOT}/sys/devices/platform/soc/1fb50000.ethernet/qdma_hfwd_desc"
+
+qdma_pool_status() {
+	local active saved total free mode region bytes k mib
+	qdma_pool_default=$(dt_read_u32 "${ROOT}/proc/device-tree/soc/ethernet@1fb50000/airoha,qdma-hfwd-desc" 0)
+	case "$qdma_pool_default" in 2048|4096|8192|16384) ;; *) qdma_pool_default=2048 ;; esac
+	active=0
+	[ -r "$qdma_desc_path" ] && read -r active < "$qdma_desc_path"
+	case "$active" in 2048|4096|8192|16384) ;; *) active=0 ;; esac
+	if [ "$active" -eq 0 ]; then
+		for region in "${ROOT}/proc/device-tree/reserved-memory"/qdma0-buf*; do
+			[ -r "$region/reg" ] || continue
+			bytes=$(dt_read_u32 "$region/reg" 12)
+			[ -n "$bytes" ] && active=$((bytes / 2048))
+			break
+		done
+		case "$active" in 2048|4096|8192|16384) ;; *) active=2048 ;; esac
+	fi
+	saved=$(uci -q get airoha-npu.qdma.pool_desc 2>/dev/null)
+	case "$saved" in 2048|4096|8192|16384) ;; *) saved=0 ;; esac
+	total=0; free=0
+	while read -r key value unit; do
+		case "$key" in
+		MemTotal:) mem_total_mib=$((value / 1024)) ;;
+		CmaTotal:) total=$((value / 1024)) ;;
+		CmaFree:) free=$((value / 1024)) ;;
+		esac
+	done < "${ROOT}/proc/meminfo" 2>/dev/null
+	qdma_pool_active=$active
+	qdma_pool_saved=$saved
+	qdma_pool_configurable=false
+	mode=""
+	[ -r "${qdma_desc_path%/*}/qdma_hfwd_mode" ] &&
+		read -r mode < "${qdma_desc_path%/*}/qdma_hfwd_mode"
+	[ -r "$qdma_desc_path" ] && [ "$total" -gt 0 ] && [ "$mode" = "cma" ] &&
+		qdma_pool_configurable=true
+	k=$((active / 1024))
+	mib=$((active * 3 / 1024))
+	qdma_pool_profile=${C_QDMA_POOL_PROFILE:-"${k}K (${mib} MiB)"}
+	if [ "$qdma_pool_configurable" = true ]; then
+		qdma_pool_profile="${k}K (${mib} MiB CMA)"
+	fi
+	qdma_cma_total=$total
+	qdma_cma_free=$free
+}
+
+set_qdma_pool() {
+	local input desc current sys="$qdma_desc_path"
+	input="$1"
+	desc=$(printf '%s' "$input" | jsonfilter -q -e '@.desc' 2>/dev/null)
+	case "$desc" in 2048|4096|8192|16384) ;; *) echo '{"ok":false,"error":"invalid descriptor count"}'; return ;; esac
+	touch /etc/config/airoha-npu 2>/dev/null
+	uci -q set airoha-npu.qdma=qdma && uci -q set "airoha-npu.qdma.pool_desc=$desc" && uci -q commit airoha-npu || { echo '{"ok":false,"error":"config write failed"}'; return; }
+	[ -x /etc/init.d/airoha-qdma ] && /etc/init.d/airoha-qdma enable 2>/dev/null || true
+	current=0; [ -r "$sys" ] && read -r current < "$sys"
+	if [ "$current" = "$desc" ]; then
+		printf '{"ok":true,"applied_live":true,"reboot_required":false,"active_desc":%d,"saved_desc":%d}\n' "$current" "$desc"
+		return
+	fi
+	if [ -w "$sys" ] && printf '%s\n' "$desc" > "$sys" 2>/dev/null; then
+		read -r current < "$sys" 2>/dev/null || current=$desc
+		printf '{"ok":true,"applied_live":true,"reboot_required":false,"active_desc":%d,"saved_desc":%d}\n' "$current" "$desc"
+	else
+		printf '{"ok":true,"applied_live":false,"reboot_required":true,"active_desc":%d,"saved_desc":%d}\n' "$current" "$desc"
+	fi
+}
+
 case "$1" in
 	list)
-		echo '{"getStatus":{"skip_ppe_counts":"bool"},"getPpeEntries":{},"getFrameEngine":{},"setGovernor":{"governor":"str"},"setMinFreq":{"freq":"int"},"setMaxFreq":{"freq":"int"},"setOverclock":{"freq_mhz":"int"},"resetCpuFreq":{}}'
+		echo '{"getStatus":{"skip_ppe_counts":"bool"},"getPpeEntries":{},"getFrameEngine":{},"setGovernor":{"governor":"str"},"setMinFreq":{"freq":"int"},"setMaxFreq":{"freq":"int"},"setOverclock":{"freq_mhz":"int"},"resetCpuFreq":{},"setQdmaPool":{"desc":"int"}}'
 		;;
 	call)
 		case "$2" in
@@ -1968,6 +2036,10 @@ case "$1" in
 				;;
 			resetCpuFreq)
 				reset_cpufreq
+				;;
+			setQdmaPool)
+				read input
+				set_qdma_pool "$input"
 				;;
 			getFrameEngine)
 				get_frame_engine

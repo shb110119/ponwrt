@@ -703,3 +703,22 @@ msgstr "Restaurar el gobernador y límites predeterminados y salir del overclock
 #, javascript-format
 msgid "CPU restored to defaults (%s, %s–%s)"
 msgstr "CPU restablecida a valores predeterminados (%s, %s–%s)"
+
+msgid "QDMA Forwarding Pool"
+msgstr "Búfer de reenvío QDMA"
+
+msgid "Saved %s, reboot to apply"
+msgstr "Guardado %s, reinicie para aplicar"
+
+msgid "CMA pool uses unallocated RAM dynamically. NPU reserved memory is unchanged."
+msgstr "La reserva CMA usa dinámicamente la RAM libre. La memoria reservada del NPU no cambia."
+
+msgid "Saved. Reboot to apply the new QDMA pool."
+msgstr "Guardado. Reinicie para aplicar el nuevo búfer QDMA."
+
+msgid "QDMA pool applied."
+msgstr "Búfer QDMA aplicado."
+
+#, javascript-format
+msgid "%s (Default)"
+msgstr "%s (predeterminado)"

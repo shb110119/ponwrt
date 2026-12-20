@@ -205,7 +205,9 @@ msgstr "频率必须在 %d 到 %d MHz 之间"
 
 #: htdocs/luci-static/resources/view/airoha_npu/status.js:387
 #, javascript-format
-msgid "Direct PLL write, %d-%d MHz. Tested up to %d MHz; not re-applied after reboot."
+msgid ""
+"Direct PLL write, %d-%d MHz. Tested up to %d MHz; not re-applied after "
+"reboot."
 msgstr "直接写 PLL，%d-%d MHz。实测最高 %d MHz；重启后不会自动恢复。"
 
 #: htdocs/luci-static/resources/view/airoha_npu/status.js:428
@@ -233,7 +235,9 @@ msgid "Max Frequency"
 msgstr "最高频率"
 
 #: htdocs/luci-static/resources/view/airoha_npu/status.js:446
-msgid "Governor and frequency limits are saved to /etc/config/cpufreq and re-applied at boot."
+msgid ""
+"Governor and frequency limits are saved to /etc/config/cpufreq and re-"
+"applied at boot."
 msgstr "调频策略和频率上下限会保存到 /etc/config/cpufreq，并在开机时重新应用。"
 
 #: htdocs/luci-static/resources/view/airoha_npu/status.js:437
@@ -436,8 +440,11 @@ msgstr "CPU 慢车道"
 msgid "CPU SoftIRQ"
 msgstr "CPU 软中断"
 
-msgid "Click any client to highlight its forwarding lane across PPE, Wi-Fi WED/NPU, or CPU."
-msgstr "点击任意终端可单独高亮其经由 PPE、Wi-Fi WED/NPU 或 CPU 的完整转发路径。"
+msgid ""
+"Click any client to highlight its forwarding lane across PPE, Wi-Fi WED/NPU, "
+"or CPU."
+msgstr ""
+"点击任意终端可单独高亮其经由 PPE、Wi-Fi WED/NPU 或 CPU 的完整转发路径。"
 
 msgid "Client / IP · MAC"
 msgstr "终端 / IP · MAC"
@@ -482,7 +489,9 @@ msgstr "硬件转发"
 msgid "Hardware Offload"
 msgstr "硬件卸载"
 
-msgid "Hardware counters read directly from AN7581 Frame Engine registers and sysfs 64-bit MIBs."
+msgid ""
+"Hardware counters read directly from AN7581 Frame Engine registers and sysfs "
+"64-bit MIBs."
 msgstr "硬件计数直接来自 AN7581 帧转发引擎寄存器与 sysfs 64 位 MIB。"
 
 msgid "Idle"
@@ -568,7 +577,9 @@ msgstr "芯片端口视图"
 msgid "SoftIRQ"
 msgstr "软中断"
 
-msgid "Switch between end-to-end client traffic flow and hardware GDM/CDM architecture."
+msgid ""
+"Switch between end-to-end client traffic flow and hardware GDM/CDM "
+"architecture."
 msgstr "支持在端到端终端流量走向与硬件 GDM/CDM 端口架构视图之间一键切换。"
 
 msgid "Throughput"
@@ -614,3 +625,22 @@ msgstr "恢复默认调频策略与频率上下限，并退出超频状态"
 #, javascript-format
 msgid "CPU restored to defaults (%s, %s–%s)"
 msgstr "CPU 已恢复默认设置（%s，%s–%s）"
+
+msgid "QDMA Forwarding Pool"
+msgstr "QDMA 转发缓冲池"
+
+msgid "Saved %s, reboot to apply"
+msgstr "已保存 %s，重启后生效"
+
+msgid "CMA pool uses unallocated RAM dynamically. NPU reserved memory is unchanged."
+msgstr "CMA 动态使用未分配内存，NPU 保留内存不受影响。"
+
+msgid "Saved. Reboot to apply the new QDMA pool."
+msgstr "已保存，重启后应用新的 QDMA 缓冲池。"
+
+msgid "QDMA pool applied."
+msgstr "QDMA 缓冲池已应用。"
+
+#, javascript-format
+msgid "%s (Default)"
+msgstr "%s（默认）"

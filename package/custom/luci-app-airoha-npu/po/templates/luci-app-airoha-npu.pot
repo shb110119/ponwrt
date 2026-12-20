@@ -365,3 +365,25 @@ msgstr ""
 #, javascript-format
 msgid "CPU restored to defaults (%s, %s–%s)"
 msgstr ""
+
+msgid "QDMA Forwarding Pool"
+msgstr ""
+
+msgid "Apply"
+msgstr ""
+
+msgid "Saved %s, reboot to apply"
+msgstr ""
+
+msgid "CMA pool uses unallocated RAM dynamically. NPU reserved memory is unchanged."
+msgstr ""
+
+msgid "Saved. Reboot to apply the new QDMA pool."
+msgstr ""
+
+msgid "QDMA pool applied."
+msgstr ""
+
+#, javascript-format
+msgid "%s (Default)"
+msgstr ""

@@ -12,6 +12,7 @@ var callSetMinFreq = rpc.declare({ object: 'luci.airoha_npu', method: 'setMinFre
 var callSetMaxFreq = rpc.declare({ object: 'luci.airoha_npu', method: 'setMaxFreq', params: ['freq'] });
 var callSetOverclock = rpc.declare({ object: 'luci.airoha_npu', method: 'setOverclock', params: ['freq_mhz'] });
 var callResetCpuFreq = rpc.declare({ object: 'luci.airoha_npu', method: 'resetCpuFreq' });
+var callSetQdmaPool = rpc.declare({ object: 'luci.airoha_npu', method: 'setQdmaPool', params: ['desc'] });
 
 /*
  * Scoped stylesheet prefixed with .anpu- so it never leaks into other LuCI
@@ -339,8 +340,8 @@ function formatMemSummary(st) {
 	var qdmaR = Array.isArray(st.qdma_regions) ? st.qdma_regions : [];
 	var parts = [];
 	if (npuR.length > 0) parts.push('NPU: ' + _('%s (%d regions)').format(calcTotalMem(npuR), npuR.length));
-	if (qdmaR.length > 0) parts.push('QDMA: ' + calcTotalMem(qdmaR) + (st.qdma_pool_profile ? ' [' + st.qdma_pool_profile + ']' : ''));
-	else if (st.qdma_pool_profile) parts.push('QDMA: ' + st.qdma_pool_profile);
+	if (st.qdma_pool_profile) parts.push('QDMA: ' + st.qdma_pool_profile);
+	else if (qdmaR.length > 0) parts.push('QDMA: ' + calcTotalMem(qdmaR));
 	return parts.length ? parts.join(' | ') : _('N/A');
 }
 
@@ -1887,6 +1888,38 @@ function updateAllDom() {
 	if (elNpuFw) elNpuFw.textContent = st.npu_version || _('N/A');
 	var elNpuMem = document.getElementById('anpu-npu-mem');
 	if (elNpuMem) elNpuMem.textContent = formatMemSummary(st);
+	var qrow = document.getElementById('anpu-qdma-row');
+	var qsel = document.getElementById('anpu-qdma-sel');
+	var qhint = document.getElementById('anpu-qdma-hint');
+	var defDesc = st.qdma_pool_default || 2048;
+	if (qsel && qsel.dataset.defSynced !== String(defDesc)) {
+		Array.from(qsel.options).forEach(function(option) {
+			var n = parseInt(option.value, 10);
+			var base = (n / 1024) + 'K (' + (n * 3 / 1024) + ' MiB)';
+			option.textContent = n === defDesc ? _('%s (Default)').format(base) : base;
+		});
+		qsel.dataset.defSynced = String(defDesc);
+	}
+	if (qrow) {
+		if (!st.qdma_pool_configurable) {
+			qrow.style.display = 'none';
+			if (qhint) qhint.style.display = 'none';
+		} else {
+			qrow.style.display = 'flex';
+			var key = String(st.qdma_pool_saved || 0) + ':' + String(st.qdma_pool_desc || 0);
+			if (qsel && qsel.dataset.synced !== key) {
+				qsel.value = String(st.qdma_pool_saved || st.qdma_pool_desc || 2048);
+				qsel.dataset.synced = key;
+			}
+			if (qhint) {
+				var pending = st.qdma_pool_saved > 0 && st.qdma_pool_saved !== st.qdma_pool_desc;
+				qhint.style.display = pending || st.qdma_pool_desc === 16384 || st.mem_total_mib < 256 ? 'block' : 'none';
+				qhint.textContent = pending
+					? _('Saved %s, reboot to apply').format((st.qdma_pool_saved / 1024) + 'K')
+					: _('CMA pool uses unallocated RAM dynamically. NPU reserved memory is unchanged.');
+			}
+		}
+	}
 	var hasWifi = !!M.hasWifi;
 	var activeGdmMeta = (Array.isArray(fe.gdm_meta) ? fe.gdm_meta : []).filter(function(m) {
 		var gr = M.gdmRates[m.id] || {};
@@ -2262,6 +2295,33 @@ return view.extend({
 						E('li', { 'class': 'anpu-dl-row' }, [E('span', { 'class': 'anpu-muted' }, _('NPU Device')), E('span', { 'id': 'anpu-npu-dev', 'class': 'anpu-mono' }, '-')]),
 						E('li', { 'class': 'anpu-dl-row' }, [E('span', { 'class': 'anpu-muted' }, _('Firmware / Clock / Cores')), E('span', { 'id': 'anpu-npu-fw', 'class': 'anpu-mono anpu-break' }, '-')]),
 						E('li', { 'class': 'anpu-dl-row' }, [E('span', { 'class': 'anpu-muted' }, _('Reserved Memory')), E('span', { 'id': 'anpu-npu-mem', 'class': 'anpu-mono anpu-break' }, '-')]),
+						E('li', { 'id': 'anpu-qdma-row', 'class': 'anpu-dl-row', 'style': 'display:none;align-items:center;gap:8px' }, [
+							E('span', { 'class': 'anpu-muted' }, _('QDMA Forwarding Pool')),
+							E('select', { 'id': 'anpu-qdma-sel', 'class': 'cbi-input-select', 'style': 'flex:1' },
+								[2048, 4096, 8192, 16384].map(function(n) {
+									return E('option', { 'value': String(n) }, n / 1024 + 'K (' + (n * 3 / 1024) + ' MiB)');
+								})),
+							E('button', {
+								'type': 'button',
+								'id': 'anpu-qdma-apply',
+								'class': 'anpu-btn',
+								'click': function() {
+									var sel = document.getElementById('anpu-qdma-sel');
+									var btn = document.getElementById('anpu-qdma-apply');
+									btn.disabled = true;
+									callSetQdmaPool(parseInt(sel.value, 10)).then(function(r) {
+										if (r && r.reboot_required)
+											ui.addNotification(null, E('p', {}, _('Saved. Reboot to apply the new QDMA pool.')), 'info');
+										else
+											ui.addNotification(null, E('p', {}, _('QDMA pool applied.')), 'info');
+										return refreshCpuNow();
+									}).finally(function() {
+										btn.disabled = false;
+									});
+								}
+							}, _('Apply'))
+						]),
+						E('li', { 'id': 'anpu-qdma-hint', 'class': 'anpu-muted', 'style': 'display:none;font-size:11px' }, ''),
 						E('li', { 'class': 'anpu-dl-row' }, [E('span', { 'id': 'anpu-npu-row4-lbl', 'class': 'anpu-muted' }, _('Intra-BSS Wi-Fi Offload')), E('span', { 'id': 'anpu-npu-ibss', 'class': 'anpu-mono anpu-break' }, '-')]),
 						E('li', { 'class': 'anpu-dl-row' }, [E('span', { 'class': 'anpu-muted' }, _('SoC') + ' / ' + _('CPU Temperature')), E('span', { 'id': 'anpu-npu-soc', 'class': 'anpu-mono' }, '-')])
 					])
