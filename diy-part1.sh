@@ -11,6 +11,17 @@ echo "=========================================="
 echo "拉取可选插件 (diy-part1.sh)"
 echo "=========================================="
 
+# ---------------------------------------------------------
+# 去掉上游 luci-app-pon #16 在概览页新增的「光模块」卡片（26_pon.js）
+# 我们自己有 files/.../15_pon.js（PON 光模块：收/发光功率、速率、连接数），
+# 两张卡重复。feeds 是每次编译重新拉的，这里删掉上游文件让它不进固件。
+# ---------------------------------------------------------
+PON26="feeds/pon_userspace/luci-app-pon/htdocs/luci-static/resources/view/status/include/26_pon.js"
+if [ -f "$PON26" ]; then
+	rm -f "$PON26"
+	echo "已移除上游 luci-app-pon 的光模块卡片 (26_pon.js)"
+fi
+
 PKG_DIR="package/custom"
 mkdir -p "$PKG_DIR"
 
