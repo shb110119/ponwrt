@@ -440,4 +440,39 @@ fi
 
 
 
+# ---------------------------------------------------------
+#   EN7572 前端驱动补齐 i2c-core 依赖（pon_drivers feed）
+#
+#   上游 12-19 的 airoha-pon-frontends 把 EN7572 开放给 AN7583，
+#   驱动通过 i2c_transfer 访问光模块，但 KernelPackage/airoha-en7572
+#   的 DEPENDS 漏了 +kmod-i2c-core，导致 an7583 全机型打包时报
+#   "Package kmod-airoha-en7572 is missing dependencies ... i2c-core.ko"。
+#   在 feed 安装后、defconfig 前幂等补上依赖；上游修复后可移除本段。
+# ---------------------------------------------------------
+PONFE_MK="feeds/pon_drivers/airoha-pon-frontends/Makefile"
+if [ -f "$PONFE_MK" ]; then
+  if grep -A4 '^define KernelPackage/airoha-en7572$' "$PONFE_MK" | grep -q 'kmod-i2c-core'; then
+    echo "✅ en7572 的 i2c-core 依赖已存在，跳过"
+  else
+    echo ">>> 给 en7572 补齐 i2c-core 依赖"
+    awk '
+      /^define KernelPackage\/airoha-en7572$/ { inblk=1 }
+      inblk && /^  DEPENDS:=/ && !done {
+        sub(/ \+kmod-airoha-pon-frontend/, " +kmod-airoha-pon-frontend +kmod-i2c-core")
+        done=1
+      }
+      inblk && /^endef$/ { inblk=0 }
+      { print }
+    ' "$PONFE_MK" > "${PONFE_MK}.new" && mv "${PONFE_MK}.new" "$PONFE_MK"
+    if grep -A4 '^define KernelPackage/airoha-en7572$' "$PONFE_MK" | grep -q 'kmod-i2c-core'; then
+      echo "✅ en7572 的 i2c-core 依赖已补齐"
+    else
+      echo "::error::en7572 i2c-core 依赖补丁未生效，检查 Makefile"
+      exit 1
+    fi
+  fi
+else
+  echo "::warning::未找到 $PONFE_MK，跳过 en7572 依赖补丁"
+fi
+
 echo "🎉 diy-part1.sh 执行完毕"
