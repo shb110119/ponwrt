@@ -60,11 +60,7 @@
 	airoha,wed = <&wed0>, <&wed1>;
 };
 
-/* Each queue uses 4096 descriptors with 2 KiB and 1 KiB buffers respectively. */
-&qdma0_buf {
-	reg = <0x0 0x87000000 0x0 0x800000>;
-};
-
-&qdma1_buf {
-	reg = <0x0 0x89000000 0x0 0x400000>;
-};
+/* QDMA descriptor/buffer pools use the reusable qdma-cma pool declared in
+ * an7581.dtsi / an7583.dtsi (PR150). The static qdma0_buf/qdma1_buf nodes are
+ * intentionally not referenced here so the descriptor count stays runtime
+ * configurable via the NPU panel (2K/4K/8K/16K). */

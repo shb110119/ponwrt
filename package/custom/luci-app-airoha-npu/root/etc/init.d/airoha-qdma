@@ -1,0 +1,20 @@
+#!/bin/sh /etc/rc.common
+
+START=15
+
+start() {
+	local sys=/sys/devices/platform/soc/1fb50000.ethernet/qdma_hfwd_desc
+	local mode
+	read -r mode < "${sys%/*}/qdma_hfwd_mode" 2>/dev/null || return 0
+	[ "$mode" = "cma" ] || return 0
+	local desc
+	desc=$(uci -q get airoha-npu.qdma.pool_desc 2>/dev/null)
+	case "$desc" in 2048|4096|8192|16384) ;; *) return 0 ;; esac
+	local active
+	read -r active < "$sys" 2>/dev/null || return 0
+	[ "$active" = "$desc" ] || echo "$desc" > "$sys" 2>/dev/null || true
+}
+
+boot() {
+	start
+}

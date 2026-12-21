@@ -1,0 +1,77 @@
+name: Build airoha-pond (static aarch64)
+
+# 只编译 airoha-pon-daemons 里的 airoha-pond，产出静态 aarch64 musl 二进制，
+# 用于单文件替换测试（scp 到 /usr/sbin/airoha-pond），不需要整机刷固件。
+# CTC VLAN 累积补丁已于 2026-12-19 被上游合并（PR#14 b2ca335），直接用官方源码。
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'openwrt-pon-userspace 的 ref（分支/tag/commit）'
+        required: true
+        default: 'cce9d75'
+      upload_artifact:
+        description: '上传产物 artifact'
+        required: true
+        default: 'true'
+      runner:
+        description: 'runner 标签（ubuntu-latest 池堵塞时可换 ubuntu-22.04 / ubuntu-24.04）'
+        required: true
+        default: 'ubuntu-22.04'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - name: Fetch daemon source
+        run: |
+          set -e
+          curl -fsSL "https://github.com/pbs05/openwrt-pon-userspace/archive/${{ inputs.ref }}.tar.gz" -o src.tgz
+          mkdir -p src
+          tar xzf src.tgz -C src --strip-components=1
+          echo "== source layout"
+          ls src/airoha-pon-daemons/src
+          grep -n '^version' src/airoha-pon-daemons/src/Cargo.toml
+
+      - name: Install cross toolchain (zig)
+        run: |
+          set -e
+          rustup target add aarch64-unknown-linux-musl
+          python3 -m pip install --quiet ziglang
+          cargo install --quiet --locked cargo-zigbuild
+          ZIG=$(python3 -c "import ziglang,os;print(os.path.join(os.path.dirname(ziglang.__file__),'zig'))")
+          mkdir -p "$HOME/.local/bin"
+          ln -sf "$ZIG" "$HOME/.local/bin/zig"
+          export PATH="$HOME/.local/bin:$PATH"
+          echo "zig: $(command -v zig) -> $("$HOME/.local/bin/zig" version)"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Build airoha-pond
+        run: |
+          set -e
+          zig version
+          cd src/airoha-pon-daemons/src
+          cargo zigbuild --release --target aarch64-unknown-linux-musl
+
+      - name: Inspect binary
+        run: |
+          set -e
+          BIN=src/airoha-pon-daemons/src/target/aarch64-unknown-linux-musl/release/airoha-pond
+          ls -l "$BIN"
+          file "$BIN" || true
+          mkdir -p out
+          cp "$BIN" out/airoha-pond
+          sha256sum out/airoha-pond | tee out/airoha-pond.sha256
+
+      - name: Upload artifact
+        if: inputs.upload_artifact != 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: airoha-pond-${{ inputs.ref }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 14

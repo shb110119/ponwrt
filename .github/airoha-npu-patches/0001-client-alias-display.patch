@@ -1,0 +1,56 @@
+diff --git a/root/usr/libexec/rpcd/luci.airoha_npu b/root/usr/libexec/rpcd/luci.airoha_npu
+index 1fc5c18..10a95a1 100644
+--- a/root/usr/libexec/rpcd/luci.airoha_npu
++++ b/root/usr/libexec/rpcd/luci.airoha_npu
+@@ -1255,6 +1255,17 @@ get_ppe_entries() {
+ 	# Collect local LAN client metadata (hostname, IPv4, IPv6, bridge port, link speed, online).
+ 	if [ -z "$ROOT" ]; then
+ 		local leases_tmp="" fdb_tmp="" speeds_tmp="" p_if p_sp
++		# Build MAC->alias map from DHCP static leases (display-only; dnsmasq never reads alias)
++		alias_pairs=""
++		for _asec in $(uci -q show dhcp 2>/dev/null | sed -n 's/^dhcp\.\([^.]*\)\.alias=.*/\1/p'); do
++			_am=$(uci -q get dhcp."$_asec".mac 2>/dev/null | sed "s/['\"]//g")
++			_an=$(uci -q get dhcp."$_asec".alias 2>/dev/null)
++			[ -n "$_am" ] && [ -n "$_an" ] || continue
++			for _one in $_am; do
++				alias_pairs="${alias_pairs}$(echo "$_one" | tr 'A-Z' 'a-z')|$_an
++"
++			done
++		done
+ 		[ -r /tmp/dhcp.leases ] && leases_tmp=$(cat /tmp/dhcp.leases 2>/dev/null)
+ 		command -v bridge > /dev/null 2>&1 && fdb_tmp=$(bridge fdb show br-lan 2>/dev/null)
+ 		for p_if in /sys/class/net/*/speed; do
+@@ -1270,7 +1281,7 @@ get_ppe_entries() {
+ "
+ 			fi
+ 		done
+-		clients_meta=$(awk -v wan_if="$wan_if" -v wan_phys="$wan_phys" -v br_ports="$br_ports_tmp" -v leases="$leases_tmp" -v neigh="$neigh_tmp" -v fdb="$fdb_tmp" -v speeds="$speeds_tmp" '
++		clients_meta=$(awk -v aliases="$alias_pairs" -v wan_if="$wan_if" -v wan_phys="$wan_phys" -v br_ports="$br_ports_tmp" -v leases="$leases_tmp" -v neigh="$neigh_tmp" -v fdb="$fdb_tmp" -v speeds="$speeds_tmp" '
+ 		function esc(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); return s }
+ 		function is_wan_dev(d) {
+ 			if (d == "") return 0
+@@ -1280,6 +1291,15 @@ get_ppe_entries() {
+ 			return 0
+ 		}
+ 		BEGIN {
++			n = split(aliases, al, "\n")
++			for (ai = 1; ai <= n; ai++) {
++				ap = index(al[ai], "|")
++				if (ap > 0) {
++					amac = substr(al[ai], 1, ap - 1)
++					aname = substr(al[ai], ap + 1)
++					if (amac != "" && aname != "") aliasname[amac] = aname
++				}
++			}
+ 			n = split(br_ports, bl, "\n")
+ 			for (i = 1; i <= n; i++) if (bl[i] != "") brp[bl[i]] = 1
+ 			n = split(speeds, sl, "\n")
+@@ -1330,7 +1350,7 @@ get_ppe_entries() {
+ 				first = 0
+ 				p = (mac in port) ? port[mac] : ""
+ 				printf "\"%s\":{\"name\":\"%s\",\"ip\":\"%s\",\"ip6\":\"%s\",\"port\":\"%s\",\"speed\":%d,\"online\":%s}",
+-					mac, esc(host[mac]), esc(ip4[mac]), esc(ip6[mac]), esc(p), (p in spd) ? spd[p] : 0, (mac in online) ? "true" : "false"
++					mac, esc((mac in aliasname) ? aliasname[mac] : host[mac]), esc(ip4[mac]), esc(ip6[mac]), esc(p), (p in spd) ? spd[p] : 0, (mac in online) ? "true" : "false"
+ 			}
+ 			printf "}"
+ 		}')
