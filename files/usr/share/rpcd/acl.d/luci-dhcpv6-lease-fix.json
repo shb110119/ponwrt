@@ -1,0 +1,10 @@
+{
+	"luci-dhcpv6-lease-fix": {
+		"description": "Grant front-end direct access to odhcpd IPv6 leases (workaround for rpcd-mod-luci/odhcpd mismatch)",
+		"read": {
+			"ubus": {
+				"dhcp": [ "ipv6leases" ]
+			}
+		}
+	}
+}

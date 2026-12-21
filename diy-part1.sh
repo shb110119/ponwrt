@@ -423,6 +423,7 @@ if [ -f "$ALIAS_PATCH" ] && [ -f "$NPU_RPCD" ]; then
   else
     echo ">>> 应用 NPU 客户端别名补丁"
     if patch -p1 --batch --forward -d "$PKG_DIR/luci-app-airoha-npu" < "$ALIAS_PATCH"; then
+      rm -f "$NPU_RPCD.orig"   # patch 备份别打进固件
       if grep -q 'aliasname' "$NPU_RPCD"; then
         echo "✅ NPU 客户端别名补丁已应用"
       else
