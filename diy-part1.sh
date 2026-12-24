@@ -37,6 +37,7 @@ for mk in feeds/pon_userspace/airoha-pon-daemons/Makefile feeds/pon_userspace/ai
 		sed -i 's|.*rust-package.mk$|include $(INCLUDE_DIR)/rust-package.mk|' "$mk"
 		sed -i 's|^PKG_BUILD_DEPENDS:=rust/host$|PKG_BUILD_DEPENDS:=+libstd-rust|' "$mk"
 		sed -i '/^PKG_SKIP_DOWNLOAD:=1$/d' "$mk"
+		sed -i 's|^  DEPENDS:=\$(RUST_ARCH_DEPENDS)|  DEPENDS:=$(RUST_PKG_DEPENDS)|' "$mk"
 		sed -i '/^PKG_BUILD_DEPENDS:=+libstd-rust$/a PKG_SKIP_DOWNLOAD:=1' "$mk"
 		echo "已修正 Rust 工具链兼容: $mk"
 	fi
