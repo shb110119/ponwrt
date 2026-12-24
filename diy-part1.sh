@@ -27,13 +27,17 @@ fi
 # (feeds/packages/lang/rust/rust-package.mk 删除，改在 include/)。
 # pbs05/openwrt-pon-userspace 的两个 Rust 包仍 include 旧路径，做兼容修正：
 #   1) 改指 $(INCLUDE_DIR)/rust-package.mk
-#   2) 新 rust-package.mk 默认 --offline（要求 vendor tarball），
+#   2) 主仓 rust 工具链（CONFIG_RUST_TOOLCHAIN_PREBUILT）替代已移除的
+#      packages feed rust/host，故 build dep 改为 +libstd-rust；
+#   3) 新 rust-package.mk 默认 --offline（要求 vendor tarball），
 #      这两个包是本地源码在线拉 crates，设 PKG_SKIP_DOWNLOAD:=1 关闭离线。
 # ---------------------------------------------------------
 for mk in feeds/pon_userspace/airoha-pon-daemons/Makefile feeds/pon_userspace/airoha-ponctl/Makefile; do
 	if [ -f "$mk" ] && grep -qF 'feeds/packages/lang/rust/rust-package.mk' "$mk"; then
 		sed -i 's|.*rust-package.mk$|include $(INCLUDE_DIR)/rust-package.mk|' "$mk"
-		sed -i '/^PKG_BUILD_DEPENDS:=rust\/host$/a PKG_SKIP_DOWNLOAD:=1' "$mk"
+		sed -i 's|^PKG_BUILD_DEPENDS:=rust/host$|PKG_BUILD_DEPENDS:=+libstd-rust|' "$mk"
+		sed -i '/^PKG_SKIP_DOWNLOAD:=1$/d' "$mk"
+		sed -i '/^PKG_BUILD_DEPENDS:=+libstd-rust$/a PKG_SKIP_DOWNLOAD:=1' "$mk"
 		echo "已修正 Rust 工具链兼容: $mk"
 	fi
 done
