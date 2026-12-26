@@ -1,1 +1,94 @@
-hello
+name: Build ZMesh packages (aarch64_cortex-a53)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      SDK_URL: https://downloads.openwrt.org/snapshots/targets/mediatek/filogic/openwrt-sdk-mediatek-filogic_gcc-15.3.0_musl.Linux-x86_64.tar.zst
+      XXMESH_URL: https://github.com/xxxpush/xxmesh/archive/refs/heads/main.tar.gz
+      AGENT_URL: https://github.com/xxxpush/xxmesh-agent/archive/refs/heads/main.tar.gz
+
+    steps:
+      - name: Install host deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            build-essential bc bzip2 file gawk gettext git libncurses-dev \
+            libssl-dev python3 rsync unzip wget xz-utils zlib1g-dev zstd
+
+      - name: Download SDK and sources
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sdk" "$RUNNER_TEMP/src"
+          curl -fL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/sdk.tar.zst" "$SDK_URL"
+          tar --zstd -xf "$RUNNER_TEMP/sdk.tar.zst" -C "$RUNNER_TEMP/sdk"
+          SDK_DIR="$(echo "$RUNNER_TEMP"/sdk/*/)"
+          echo "SDK_DIR=${SDK_DIR%/}" >> "$GITHUB_ENV"
+          curl -fL --retry 3 -o "$RUNNER_TEMP/src/xxmesh.tar.gz" "$XXMESH_URL"
+          curl -fL --retry 3 -o "$RUNNER_TEMP/src/agent.tar.gz" "$AGENT_URL"
+          mkdir -p "$RUNNER_TEMP/src/xxmesh" "$RUNNER_TEMP/src/agent"
+          tar -xzf "$RUNNER_TEMP/src/xxmesh.tar.gz" -C "$RUNNER_TEMP/src/xxmesh" --strip-components=1
+          tar -xzf "$RUNNER_TEMP/src/agent.tar.gz" -C "$RUNNER_TEMP/src/agent" --strip-components=1
+          cp -a "$RUNNER_TEMP/src/xxmesh/zmesh" "$SDK_DIR/package/zmesh"
+          cp -a "$RUNNER_TEMP/src/xxmesh/luci-app-zmesh" "$SDK_DIR/package/luci-app-zmesh"
+          cp -a "$RUNNER_TEMP/src/agent/zmesh-agent" "$SDK_DIR/package/zmesh-agent"
+          # gcc-15 may emit new warnings; keep -Wall -Wextra but drop -Werror
+          sed -i 's/ -Werror//g' "$SDK_DIR/package/zmesh/Makefile" "$SDK_DIR/package/zmesh-agent/Makefile"
+          ls -1 "$SDK_DIR/package" | grep zmesh
+
+      - name: Configure
+        run: |
+          set -euo pipefail
+          cd "$SDK_DIR"
+          cp -n feeds.conf.default feeds.conf 2>/dev/null || true
+          ./scripts/feeds update base luci
+          ./scripts/feeds install -p base rpcd
+          ./scripts/feeds install -p luci luci-base
+          {
+            echo "# CONFIG_ALL is not set"
+            echo "# CONFIG_ALL_KMODS is not set"
+            echo "# CONFIG_ALL_NONSHARED is not set"
+            echo "CONFIG_PACKAGE_zmeshd-ir=m"
+            echo "CONFIG_PACKAGE_zmeshd=m"
+            echo "CONFIG_PACKAGE_zmesh-ctl=m"
+            echo "CONFIG_ZMESH_BUILD_FULL=y"
+            echo "CONFIG_ZMESH_ENABLE_DLOPEN=y"
+            echo "CONFIG_PACKAGE_zmesh-agent=m"
+            echo "CONFIG_ZMESH_AGENT_MOD_ZWRT=y"
+            echo "# CONFIG_ZMESH_AGENT_MOD_QWRT is not set"
+            echo "CONFIG_PACKAGE_luci-app-zmesh=m"
+            echo "CONFIG_LUCI_LANG_zh_Hans=y"
+          } >> .config
+          make defconfig
+          grep -E 'CONFIG_PACKAGE_zmesh|CONFIG_ZMESH_|CONFIG_LUCI_LANG' .config || true
+          for sym in CONFIG_PACKAGE_zmeshd-ir CONFIG_PACKAGE_zmeshd CONFIG_PACKAGE_zmesh-ctl CONFIG_PACKAGE_zmesh-agent CONFIG_PACKAGE_luci-app-zmesh; do
+            grep -q "^${sym}=m" .config || { echo "MISSING $sym"; exit 1; }
+          done
+
+      - name: Compile
+        run: |
+          set -euo pipefail
+          cd "$SDK_DIR"
+          make -j"$(nproc)" package/zmesh/compile package/zmesh-agent/compile package/luci-app-zmesh/compile V=s 2>&1 | tee "$RUNNER_TEMP/build.log" || {
+            tail -n 120 "$RUNNER_TEMP/build.log"
+            exit 1
+          }
+          mkdir -p "$GITHUB_WORKSPACE/artifacts"
+          find bin/packages -name '*.apk' \( -name 'zmesh*' -o -name 'luci-app-zmesh*' -o -name 'luci-i18n-zmesh*' \) \
+            -exec cp -v {} "$GITHUB_WORKSPACE/artifacts/" \;
+          ls -lh "$GITHUB_WORKSPACE/artifacts"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: zmesh-apk-aarch64_cortex-a53
+          path: ${{ github.workspace }}/artifacts/*
+          if-no-files-found: error
+          retention-days: 30
